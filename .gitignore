@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# The relay's database. Run `python -m chaupal.seed` to make your own.
+*.db
+*.db-journal
+
+# Node
+node_modules/
+web/dist/
+coverage/
+npm-debug.log*
+
+# Secrets and logs
+.env
+.env.local
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

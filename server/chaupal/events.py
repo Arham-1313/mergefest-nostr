@@ -1,0 +1,107 @@
+"""Nostr events: working out their id, checking their signature, and signing new ones.
+
+An event is a JSON object like this (NIP-01):
+
+    {"id": "...", "pubkey": "...", "created_at": 1765000000, "kind": 1,
+     "tags": [["t", "quiz"]], "content": "Quiz at 6 pm", "sig": "..."}
+
+`id` is the SHA-256 hash of the event's contents, and `sig` is a Schnorr signature
+of `id` made with the private key that belongs to `pubkey`.
+"""
+
+import hashlib
+import json
+import re
+import time
+
+from coincurve import PrivateKey, PublicKeyXOnly
+
+FIELDS = {"id", "pubkey", "created_at", "kind", "tags", "content", "sig"}
+HEX_64 = re.compile(r"^[0-9a-f]{64}$")
+HEX_128 = re.compile(r"^[0-9a-f]{128}$")
+
+
+def event_id(pubkey: str, created_at: int, kind: int, tags: list, content: str) -> str:
+    """The id NIP-01 defines: the hash of the event serialised in one exact way."""
+    serialized = json.dumps(
+        [0, pubkey, created_at, kind, tags, content],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def check_event(event: object, max_future_seconds: int = 15 * 60) -> str | None:
+    """Return None if the event is valid, or a short reason why it isn't."""
+    if not isinstance(event, dict):
+        return "event must be an object"
+    if set(event) != FIELDS:
+        return "event must have exactly these fields: " + ", ".join(sorted(FIELDS))
+
+    if not isinstance(event["id"], str) or not HEX_64.match(event["id"]):
+        return "id must be 64 lowercase hex characters"
+    if not isinstance(event["pubkey"], str) or not HEX_64.match(event["pubkey"]):
+        return "pubkey must be 64 lowercase hex characters"
+    if not isinstance(event["sig"], str) or not HEX_128.match(event["sig"]):
+        return "sig must be 128 lowercase hex characters"
+    # bool is a kind of int in Python, so rule it out first.
+    for field in ("created_at", "kind"):
+        if isinstance(event[field], bool) or not isinstance(event[field], int):
+            return f"{field} must be a whole number"
+    if not 0 <= event["kind"] <= 65535:
+        return "kind must be between 0 and 65535"
+    if not isinstance(event["content"], str):
+        return "content must be a string"
+    tags = event["tags"]
+    if not isinstance(tags, list) or not all(
+        isinstance(tag, list) and all(isinstance(item, str) for item in tag) for tag in tags
+    ):
+        return "tags must be a list of lists of strings"
+
+    if event["created_at"] > time.time() + max_future_seconds:
+        return "created_at is too far in the future"
+
+    expected = event_id(event["pubkey"], event["created_at"], event["kind"], tags, event["content"])
+    if event["id"] != expected:
+        return "id does not match the event's contents"
+    if not verify_signature(event["pubkey"], event["id"], event["sig"]):
+        return "bad signature"
+    return None
+
+
+def verify_signature(pubkey: str, id_: str, sig: str) -> bool:
+    try:
+        key = PublicKeyXOnly(bytes.fromhex(pubkey))
+        return key.verify(bytes.fromhex(sig), bytes.fromhex(id_))
+    except ValueError:
+        # Not a point on the curve, so it can't be anyone's public key.
+        return False
+
+
+def public_key(secret_hex: str) -> str:
+    return PrivateKey(bytes.fromhex(secret_hex)).public_key_xonly.format().hex()
+
+
+def sign_event(
+    secret_hex: str,
+    kind: int,
+    content: str,
+    tags: list | None = None,
+    created_at: int | None = None,
+) -> dict:
+    """Make a signed event. Used by the seed data and the tests."""
+    tags = tags or []
+    created_at = int(time.time()) if created_at is None else created_at
+    secret = PrivateKey(bytes.fromhex(secret_hex))
+    pubkey = secret.public_key_xonly.format().hex()
+    id_ = event_id(pubkey, created_at, kind, tags, content)
+    sig = secret.sign_schnorr(bytes.fromhex(id_)).hex()
+    return {
+        "id": id_,
+        "pubkey": pubkey,
+        "created_at": created_at,
+        "kind": kind,
+        "tags": tags,
+        "content": content,
+        "sig": sig,
+    }

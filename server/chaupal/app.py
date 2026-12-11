@@ -1,0 +1,95 @@
+"""The web server: the relay's WebSocket plus a few HTTP endpoints.
+
+Run it with:
+
+    uvicorn chaupal.app:create_app --factory --reload
+"""
+
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from . import __version__
+from .auth import pubkey_from_header
+from .config import Settings
+from .relay import Relay
+from .store import Store
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    store = Store(settings.db_path)
+    relay = Relay(store, settings)
+
+    app = FastAPI(title="Chaupal", version=__version__)
+    app.state.settings = settings
+    app.state.store = store
+    app.state.relay = relay
+
+    # Nostr apps on other sites need to read nostr.json and the relay info (NIP-05, NIP-11).
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
+
+    @app.websocket("/")
+    async def websocket(websocket: WebSocket):
+        await relay.serve(websocket)
+
+    @app.get("/")
+    async def home(request: Request):
+        # Nostr clients ask for the relay information document with this header (NIP-11).
+        if "application/nostr+json" in request.headers.get("accept", ""):
+            return JSONResponse(relay_info(settings), media_type="application/nostr+json")
+        return PlainTextResponse(
+            f"{settings.name} is a Nostr relay. Connect to it with a Nostr app over WebSocket.\n"
+        )
+
+    @app.get("/.well-known/nostr.json")
+    async def nostr_json(name: str | None = None):
+        # Maps handles to keys, so "quizclub@this-server" can be checked (NIP-05).
+        if name is None:
+            members = store.members()
+        else:
+            member = store.member_by_handle(name.lower())
+            members = [member] if member else []
+        return {"names": {m["handle"]: m["pubkey"] for m in members}}
+
+    @app.post("/api/join")
+    async def join(request: Request):
+        if not settings.open_join:
+            return JSONResponse({"error": "joining is turned off on this server"}, 403)
+
+        pubkey, problem = pubkey_from_header(
+            request.headers.get("authorization"), str(request.url), "POST"
+        )
+        if not pubkey:
+            return JSONResponse({"error": problem}, 401)
+
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        handle = body.get("handle") if isinstance(body, dict) else None
+        if not isinstance(handle, str):
+            return JSONResponse({"error": 'send a JSON body like {"handle": "meera"}'}, 400)
+
+        try:
+            store.add_member(pubkey, handle.strip().lower())
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, 409)
+        return JSONResponse(store.member(pubkey), 201)
+
+    return app
+
+
+def relay_info(settings: Settings) -> dict:
+    return {
+        "name": settings.name,
+        "description": settings.description,
+        "software": "https://github.com/IMGIITRoorkee/mergefest-nostr",
+        "version": __version__,
+        "supported_nips": [1, 5, 11, 98],
+        "limitation": {
+            "max_message_length": settings.max_message_bytes,
+            "max_limit": settings.max_limit,
+            "restricted_writes": True,
+        },
+    }

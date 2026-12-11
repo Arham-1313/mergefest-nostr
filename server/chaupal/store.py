@@ -1,0 +1,131 @@
+"""Everything the relay saves, in one SQLite file: events and members."""
+
+import json
+import re
+import sqlite3
+import time
+
+from .filters import matches
+
+ROLES = ("student", "club", "bhawan", "department")
+# NIP-05 allows a-z, 0-9, "-", "_" and "." before the @.
+HANDLE = re.compile(r"^[a-z0-9._-]{3,30}$")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    raw TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_created_at ON events (created_at);
+CREATE INDEX IF NOT EXISTS events_pubkey ON events (pubkey);
+CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
+
+CREATE TABLE IF NOT EXISTS members (
+    pubkey TEXT PRIMARY KEY,
+    handle TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL,
+    joined_at INTEGER NOT NULL
+);
+"""
+
+
+class Store:
+    def __init__(self, path: str):
+        # The relay runs in one thread, so one connection is enough.
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    # ------------------------------------------------------------------ events
+
+    def add_event(self, event: dict) -> bool:
+        """Save an event. Returns False if we already had it."""
+        cursor = self.db.execute(
+            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, raw)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                event["id"],
+                event["pubkey"],
+                event["created_at"],
+                event["kind"],
+                json.dumps(event, ensure_ascii=False),
+            ),
+        )
+        self.db.commit()
+        return cursor.rowcount == 1
+
+    def query(self, filters: list[dict], max_limit: int) -> list[dict]:
+        """Events matching any of the filters, newest first."""
+        found: dict[str, dict] = {}
+        for filter_ in filters:
+            for event in self._query_one(filter_, max_limit):
+                found[event["id"]] = event
+        return sorted(found.values(), key=lambda e: e["created_at"], reverse=True)
+
+    def _query_one(self, filter_: dict, max_limit: int) -> list[dict]:
+        # SQL narrows things down by id, author, kind and time. Tag filters ("#t" and so on)
+        # are checked in Python afterwards by matches().
+        where, params = [], []
+        for field, column in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind")):
+            if field in filter_:
+                if not filter_[field]:
+                    return []
+                where.append(f"{column} IN ({', '.join('?' for _ in filter_[field])})")
+                params.extend(filter_[field])
+        if "since" in filter_:
+            where.append("created_at >= ?")
+            params.append(filter_["since"])
+        if "until" in filter_:
+            where.append("created_at <= ?")
+            params.append(filter_["until"])
+
+        sql = "SELECT raw FROM events"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at DESC"
+
+        limit = min(filter_.get("limit", max_limit), max_limit)
+        results = []
+        for row in self.db.execute(sql, params):
+            if len(results) >= limit:
+                break
+            event = json.loads(row["raw"])
+            if matches(filter_, event):
+                results.append(event)
+        return results
+
+    # ----------------------------------------------------------------- members
+
+    def add_member(self, pubkey: str, handle: str, role: str = "student") -> None:
+        """Raises ValueError if the handle or role is wrong, or the handle or key is taken."""
+        if not HANDLE.match(handle):
+            raise ValueError("handle must be 3 to 30 characters: a-z, 0-9, '.', '_' or '-'")
+        if role not in ROLES:
+            raise ValueError(f"role must be one of: {', '.join(ROLES)}")
+        if self.member_by_handle(handle):
+            raise ValueError("that handle is taken")
+        if self.member(pubkey):
+            raise ValueError("that key is already a member")
+        self.db.execute(
+            "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
+        )
+        self.db.commit()
+
+    def member(self, pubkey: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM members WHERE pubkey = ?", (pubkey,)).fetchone()
+        return dict(row) if row else None
+
+    def member_by_handle(self, handle: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM members WHERE handle = ?", (handle,)).fetchone()
+        return dict(row) if row else None
+
+    def members(self) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM members ORDER BY handle")
+        return [dict(row) for row in rows]
