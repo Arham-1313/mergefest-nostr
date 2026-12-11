@@ -1,0 +1,127 @@
+# Contributing
+
+Chaupal is meant for students checking their phone between classes, so think about them when you build something: is it quick, is it clear, and can they trust what they see?
+
+## Setup
+
+You need Git, Python 3.10 or newer and Node 22.13 or newer (Node 24 is easiest). Check with `python --version` and `node --version`. On Linux and macOS the command may be `python3` instead of `python`; on Ubuntu you may also need `sudo apt install python3-venv`.
+
+Fork the repo on GitHub, then clone your fork:
+
+```sh
+git clone https://github.com/<your-username>/mergefest-nostr.git
+cd mergefest-nostr
+git remote add upstream https://github.com/IMGIITRoorkee/mergefest-nostr.git
+```
+
+### Server
+
+In one terminal:
+
+```sh
+cd server
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+python -m chaupal.seed
+uvicorn chaupal.app:create_app --factory --reload
+```
+
+On Windows in PowerShell, activate with `.venv\Scripts\Activate.ps1` instead. If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again. In Command Prompt, use `.venv\Scripts\activate.bat`.
+
+`python -m chaupal.seed` fills `chaupal.db` with made-up clubs, students and posts, and prints each one's secret key, so you can post as them from the web app's "I have a key" box. Run `python -m chaupal.seed --reset` to start again from scratch.
+
+Check it's working: <http://127.0.0.1:8000/.well-known/nostr.json> should list six handles.
+
+Activate the venv again whenever you open a new terminal in `server/`. Your prompt shows `(.venv)` when it's active.
+
+The server reads a few settings from environment variables, all optional:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `CHAUPAL_DB` | `chaupal.db` | Where the database is |
+| `CHAUPAL_NAME` | `Chaupal` | The relay's name in its information document |
+| `CHAUPAL_OPEN_JOIN` | `1` | Lets anyone join through the web app. Set to `0` to turn it off. |
+| `CHAUPAL_MAX_MESSAGE_BYTES` | `65536` | Bigger messages are refused |
+| `CHAUPAL_MAX_LIMIT` | `500` | The most events one filter can ask for |
+
+### Web app
+
+In another terminal:
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+Then open <http://localhost:5173>. The web app needs the server running: it talks to the relay on port 8000, and Vite passes `/api` and `/.well-known` on to it.
+
+To try it on your phone, connect the phone to the same Wi-Fi, run `npm run dev -- --host`, start the server with `uvicorn chaupal.app:create_app --factory --reload --host 0.0.0.0`, and open the Network address Vite prints (usually the one starting with 192.168).
+
+### Talking to the relay by hand
+
+For server work it helps to send Nostr messages yourself. Any WebSocket client works, for example [websocat](https://github.com/vi/websocat):
+
+```sh
+websocat ws://localhost:8000
+["REQ", "test", {"kinds": [1], "limit": 2}]
+```
+
+You'll get two `EVENT` messages and then `["EOSE","test"]`. You can also connect other Nostr apps to `ws://localhost:8000`.
+
+## Checks
+
+Run these before pushing. CI runs the same ones on your pull request.
+
+```sh
+# in server/, with the venv active
+pytest
+ruff check .
+ruff format .
+
+# in web/
+npm test
+npm run lint
+npm run typecheck
+npm run format
+```
+
+`ruff format .` and `npm run format` fix the formatting of your files, so commit what they change.
+
+## Keys and data
+
+- **Never put a real secret key anywhere in this repo,** not in code, tests, issues or pull requests, and not even one you only used for testing. Tests make fresh keys each time they run.
+- **Only made-up people.** Seed data and tests use invented names. Never add a real person's name, enrolment number, phone number or email address.
+- **Don't commit `chaupal.db`.** It's in `.gitignore`; everyone makes their own with the seed command.
+- **Talk to other relays only on purpose.** Develop against your own local relay. Public Nostr relays are run by other people and carry content nobody here moderates.
+
+## Learning Nostr
+
+You don't need to know Nostr before starting. Read the "How it works" part of the [README](README.md), then [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), which is short and covers almost everything the relay does. Many issues link the NIP they're about; read it before you start.
+
+## Picking an issue
+
+Issues are labelled [easy](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/easy), [medium](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/medium) and [hard](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/hard). If this is your first time here, start with an easy one.
+
+Comment on an open issue to ask for it, and wait to be assigned before starting. If the issue asks for a proposal, post your plan as a comment first and wait for a maintainer to agree.
+
+Each issue ends with "Done when", what has to work before it's merged, and "Attach", what to put in the pull request to show it.
+
+Start each issue on a new branch from an up-to-date `main`:
+
+```sh
+git checkout main
+git pull upstream main
+git checkout -b relative-times
+```
+
+## Pull requests
+
+- One issue per pull request, from a branch in your fork. The pull request must close that issue (`Closes #12`), and you must be assigned to it.
+- The title says what the pull request does, e.g. "Show relative times on posts". It becomes the commit message when merged, so leave out issue numbers and prefixes like `feat:`.
+- If it isn't finished yet, open it as a draft.
+- Add or update tests when you change behaviour: `server/tests/` with pytest, `web/test/` with Vitest.
+- Changes to the web app need screenshots, before and after if you changed something that was already there, and a screen recording if anything moves or updates live. Changes to the server need the messages or API calls you sent and what came back.
+
+You can use AI tools, but say which ones in the pull request, and be ready to explain your code.
