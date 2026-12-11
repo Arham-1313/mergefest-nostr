@@ -15,7 +15,8 @@ export function newSecretKey(): Uint8Array {
 
 export function loadSecretKey(): Uint8Array | null {
   const saved = localStorage.getItem(STORAGE_KEY);
-  return saved ? hexToBytes(saved) : null;
+  if (!saved || !/^[0-9a-f]{64}$/.test(saved)) return null;
+  return hexToBytes(saved);
 }
 
 export function saveSecretKey(secretKey: Uint8Array): void {

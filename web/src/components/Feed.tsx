@@ -16,8 +16,9 @@ export function Feed({ relay, handles }: Props) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Kind 0 is a profile (name, about, picture) and kind 1 is a post.
-    const subscription = relay.subscribe([{ kinds: [0, 1], limit: 200 }], {
+    // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
+    // separately so that lots of posts can't push the profiles out of the limit.
+    const subscription = relay.subscribe([{ kinds: [1], limit: 200 }, { kinds: [0] }], {
       onevent(event) {
         if (event.kind === 0) {
           const profile = parseProfile(event);

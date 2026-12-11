@@ -20,6 +20,11 @@ describe("keys", () => {
     expect(loadSecretKey()).toBeNull();
   });
 
+  it("ignores a damaged saved key instead of crashing", () => {
+    localStorage.setItem("chaupal:secret-key", "not a key");
+    expect(loadSecretKey()).toBeNull();
+  });
+
   it("reads a pasted nsec or hex key", () => {
     const key = newSecretKey();
     expect(parseSecretKey(nip19.nsecEncode(key))).toEqual(key);
