@@ -113,6 +113,12 @@ def test_messages_that_make_no_sense(client):
         assert receive(ws) == ["NOTICE", "error: can't handle this DANCE message"]
 
 
+def test_binary_messages_are_refused(client):
+    with client.websocket_connect("/") as ws:
+        ws.send_bytes(b'["REQ", "feed", {}]')
+        assert receive(ws) == ["NOTICE", "error: send text messages, not binary"]
+
+
 def test_message_too_big(client, settings):
     with client.websocket_connect("/") as ws:
         ws.send_text("x" * (settings.max_message_bytes + 1))

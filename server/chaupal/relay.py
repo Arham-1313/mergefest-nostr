@@ -45,8 +45,13 @@ class Relay:
         self.clients.add(client)
         try:
             while True:
-                text = await websocket.receive_text()
-                await self.handle(client, text)
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("text") is None:
+                    await client.send("NOTICE", "error: send text messages, not binary")
+                    continue
+                await self.handle(client, message["text"])
         except WebSocketDisconnect:
             pass
         finally:
@@ -118,6 +123,7 @@ class Relay:
                 if matches_any(filters, event):
                     try:
                         await client.send("EVENT", sub_id, event)
-                    except (RuntimeError, WebSocketDisconnect):
-                        # That client has gone. serve() will tidy it up.
+                    except Exception:
+                        # That client has gone. serve() will tidy it up. Whatever went wrong,
+                        # it mustn't stop the event reaching everyone else.
                         break
