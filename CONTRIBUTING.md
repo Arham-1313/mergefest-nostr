@@ -102,7 +102,7 @@ You don't need to know Nostr before starting. Read the "How it works" part of th
 
 ## Picking an issue
 
-Issues are labelled [easy](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/easy), [medium](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/medium) and [hard](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/hard). If this is your first time here, start with an easy one.
+Issues are labelled [easy](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/easy), [medium](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/medium) and [hard](https://github.com/IMGIITRoorkee/mergefest-nostr/labels/hard). This repo is mostly medium and hard work: there are only a few easy issues, meant as a way in. If you're new to Nostr, read NIP-01 and get the relay running before asking for a medium issue.
 
 Comment on an open issue to ask for it, and wait to be assigned before starting. If the issue asks for a proposal, post your plan as a comment first and wait for a maintainer to agree.
 
