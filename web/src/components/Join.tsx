@@ -1,0 +1,113 @@
+import { useState, type FormEvent } from "react";
+import { finalizeEvent, type Relay } from "nostr-tools";
+import { join } from "../lib/join";
+import { newSecretKey, parseSecretKey } from "../lib/keys";
+
+type Props = {
+  relay: Relay | null;
+  /** Called with the key to use from now on. */
+  onReady: (secretKey: Uint8Array) => void;
+};
+
+export function Join({ relay, onReady }: Props) {
+  const [mode, setMode] = useState<"new" | "existing">("new");
+  const [handle, setHandle] = useState("");
+  const [pasted, setPasted] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function joinWithNewKey(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const secretKey = newSecretKey();
+      const cleanHandle = handle.trim().toLowerCase();
+      await join(cleanHandle, secretKey);
+      // Tell everyone our name with a profile event (kind 0).
+      if (relay) {
+        const profile = finalizeEvent(
+          {
+            kind: 0,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [],
+            content: JSON.stringify({ name: cleanHandle }),
+          },
+          secretKey,
+        );
+        await relay.publish(profile).catch(() => {});
+      }
+      onReady(secretKey);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submitExistingKey(e: FormEvent) {
+    e.preventDefault();
+    try {
+      onReady(parseSecretKey(pasted));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <section className="join">
+      {mode === "new" ? (
+        <form onSubmit={joinWithNewKey}>
+          <h2>Join Chaupal</h2>
+          <p className="muted">
+            Pick a handle. A new key is made for you and kept in this browser.
+          </p>
+          <label>
+            Handle
+            <input
+              value={handle}
+              onChange={(e) => setHandle(e.target.value)}
+              placeholder="meera"
+              autoComplete="off"
+              required
+            />
+          </label>
+          {error && <p className="error">{error}</p>}
+          <button type="submit" disabled={busy || !handle.trim()}>
+            {busy ? "Joining…" : "Join"}
+          </button>
+          <button
+            type="button"
+            className="link"
+            onClick={() => (setMode("existing"), setError(""))}
+          >
+            I have a key
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={submitExistingKey}>
+          <h2>Use your key</h2>
+          <p className="muted">Paste your secret key. It never leaves this browser.</p>
+          <label>
+            Secret key
+            <input
+              type="password"
+              value={pasted}
+              onChange={(e) => setPasted(e.target.value)}
+              placeholder="nsec1…"
+              autoComplete="off"
+              required
+            />
+          </label>
+          {error && <p className="error">{error}</p>}
+          <button type="submit" disabled={!pasted.trim()}>
+            Use this key
+          </button>
+          <button type="button" className="link" onClick={() => (setMode("new"), setError(""))}>
+            Make a new key instead
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
