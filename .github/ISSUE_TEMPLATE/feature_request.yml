@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something Chaupal should do.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: What are you trying to do on Chaupal, and what's missing or hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Chaupal help?
+      description: >-
+        Your idea. If a NIP (https://github.com/nostr-protocol/nips) already covers it, link it.
+        A sketch or a screenshot from another Nostr app is welcome.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you've tried instead?

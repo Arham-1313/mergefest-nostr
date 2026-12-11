@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in the relay or the web app doesn't work the way it should.
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see, and what did you expect to see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run the server with the seed data
+        2. Join as "meera" in the web app
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: messages
+    attributes:
+      label: Messages, errors or logs
+      description: >-
+        Anything the server printed, errors from the browser console, or the Nostr messages
+        involved. Never paste a secret key (nsec1... or 64 hex characters), not even a test one.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recording
+  - type: input
+    id: platform
+    attributes:
+      label: Browser, OS and Python / Node version
+      placeholder: Chrome on Android 15, Python 3.12, Node 24, ...
+    validations:
+      required: true
