@@ -14,6 +14,48 @@ export function addPost(posts: Event[], post: Event): Event[] {
   return [...posts, post].sort((a, b) => b.created_at - a.created_at);
 }
 
+/**
+ * The posts in a feed: the ones on screen, and new ones held back while you're reading further
+ * down, so that they don't push down what you're reading. Both are newest first.
+ */
+export type FeedPosts = { shown: Event[]; waiting: Event[] };
+
+export const emptyFeed: FeedPosts = { shown: [], waiting: [] };
+
+/**
+ * Add a post that has just arrived. With `hold`, a post newer than everything on screen waits
+ * instead of being shown. Your own posts always show, and so does a late post older than what's
+ * on screen: it isn't new, so it isn't held or counted. `me` is your public key, if you have one.
+ */
+export function receivePost(
+  feed: FeedPosts,
+  post: Event,
+  { hold, me }: { hold: boolean; me?: string },
+): FeedPosts {
+  const has = (p: Event) => p.id === post.id;
+  if (feed.shown.some(has) || feed.waiting.some(has)) return feed;
+
+  const mine = me !== undefined && post.pubkey === me;
+  // Your own post goes to the top straight away, so it can't be what we compare with: anything
+  // others posted in the meantime would then look old, and wouldn't be counted.
+  const newestShown = feed.shown.find((p) => p.pubkey !== me)?.created_at ?? -Infinity;
+  if (hold && !mine && post.created_at > newestShown) {
+    return { ...feed, waiting: addPost(feed.waiting, post) };
+  }
+  return { ...feed, shown: addPost(feed.shown, post) };
+}
+
+/** Show every post that was waiting. */
+export function showWaiting(feed: FeedPosts): FeedPosts {
+  if (feed.waiting.length === 0) return feed;
+  return { shown: feed.waiting.reduce(addPost, feed.shown), waiting: [] };
+}
+
+/** Like "1 new post" or "3 new posts". */
+export function newPostsLabel(count: number): string {
+  return `${count} new ${count === 1 ? "post" : "posts"}`;
+}
+
 /** Read a kind 0 event. Its content is JSON written by any app, so check everything. */
 export function parseProfile(event: Event): Profile | null {
   try {

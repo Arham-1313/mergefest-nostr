@@ -14,7 +14,7 @@ export function Post({ event, profile, handle }: Props) {
   const name = profile?.name || handle || shortKey(event.pubkey);
 
   return (
-    <article className="post">
+    <article className="post" data-id={event.id}>
       <div className="avatar" aria-hidden="true">
         {name.charAt(0).toUpperCase()}
       </div>

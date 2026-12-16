@@ -1,13 +1,26 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import type { Event, Filter, Relay } from "nostr-tools";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import type { Filter, Relay } from "nostr-tools";
 import type { Handles } from "../lib/handles";
-import { addPost, parseProfile, type Profile } from "../lib/posts";
+import {
+  emptyFeed,
+  newPostsLabel,
+  parseProfile,
+  receivePost,
+  showWaiting,
+  type FeedPosts,
+  type Profile,
+} from "../lib/posts";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
+  /** Your public key, if you're logged in. Your own new posts show straight away. */
+  me?: string;
 };
+
+// How long posts have to stop arriving before screen readers are told how many are new.
+const ANNOUNCE_DELAY_MS = 1000;
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
@@ -58,16 +71,109 @@ export function Feed(props: Props) {
   );
 }
 
-/** Matching posts, newest first, with new ones appearing as they arrive. */
-function PostList({ relay, handles, tag }: Props & { tag: string }) {
-  const [posts, setPosts] = useState<Event[]>([]);
+/** Whether you've scrolled past the top of the feed, so a post added there would push down what you're reading. */
+function scrolledDown(list: HTMLElement | null): boolean {
+  return list !== null && list.getBoundingClientRect().top < 0;
+}
+
+/** Where a post is from the top of the page, not of the screen, so scrolling doesn't change it. */
+function pageTop(element: Element): number {
+  return element.getBoundingClientRect().top + window.scrollY;
+}
+
+function postElements(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.children).filter(
+    (child): child is HTMLElement => child instanceof HTMLElement && Boolean(child.dataset.id),
+  );
+}
+
+/** The first post you can see, and where it is. */
+function firstVisiblePost(list: HTMLElement): Anchor | null {
+  const element = postElements(list).find((post) => post.getBoundingClientRect().bottom > 0);
+  return element ? { id: element.dataset.id!, top: pageTop(element) } : null;
+}
+
+type Anchor = { id: string; top: number };
+
+/**
+ * Matching posts, newest first. New ones appear as they arrive while you're at the top of the
+ * feed. Further down they wait behind a "3 new posts" button, so what you're reading stays put.
+ */
+function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
+  const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
+  const posts = feed.shown;
+  const waiting = feed.waiting.length;
+
+  const list = useRef<HTMLElement>(null);
 
   // We have everything up to this time (in seconds), or 0 if the first load hasn't finished.
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
+
+  // Posts in the first load are never held back: there's nothing to read yet.
+  const loaded = useRef(false);
+
+  // The subscription below reads this, so that logging in doesn't start it again.
+  const myKey = useRef(me);
+  useEffect(() => {
+    myKey.current = me;
+  }, [me]);
+
+  // A post you can see and where it was before the feed changed, to put it back there after.
+  const anchor = useRef<Anchor | null>(null);
+
+  // Set when you ask to see the new posts, to scroll up to them once they're on the page.
+  const scrollUp = useRef(false);
+
+  // Runs after every change to the page, before the browser draws it.
+  useLayoutEffect(() => {
+    const element = list.current;
+    const saved = anchor.current;
+    anchor.current = null;
+    if (!element) return;
+
+    if (scrollUp.current) {
+      scrollUp.current = false;
+      element.scrollIntoView({ block: "start" });
+      // The button has gone, so keyboard and screen reader users carry on from the top.
+      element.focus({ preventScroll: true });
+      return;
+    }
+
+    // Your own post, or one that arrives late and older than the newest, can still go in above
+    // what you're reading. Not every browser keeps your place by itself (scroll anchoring), so
+    // we do it, and `overflow-anchor: none` on the feed stops the ones that do from doing it too.
+    if (!saved) return;
+    const post = postElements(element).find((p) => p.dataset.id === saved.id);
+    const moved = post ? pageTop(post) - saved.top : 0;
+    if (moved !== 0) window.scrollBy(0, moved);
+  });
+
+  // Scrolling back up to the top by hand shows what was waiting.
+  useEffect(() => {
+    function onScroll() {
+      if (!scrolledDown(list.current)) setFeed(showWaiting);
+    }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Screen readers hear the count once posts stop arriving, not once for every post in a burst.
+  const [settled, setSettled] = useState(0);
+  useEffect(() => {
+    if (waiting === 0) return;
+    const timer = setTimeout(() => setSettled(waiting), ANNOUNCE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  const announcement = waiting > 0 && settled === waiting ? newPostsLabel(waiting) : "";
+
+  function showNew() {
+    scrollUp.current = true;
+    setFeed(showWaiting);
+  }
 
   // useRelay gives us a new relay after each reconnect, so this runs again and catches up.
   useEffect(() => {
@@ -107,7 +213,10 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
             return { ...current, [event.pubkey]: profile };
           });
         } else {
-          setPosts((current) => addPost(current, event));
+          const hold = loaded.current && scrolledDown(list.current);
+          // Several posts can arrive before the page changes: keep the first place we saw.
+          if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
+          setFeed((current) => receivePost(current, event, { hold, me: myKey.current }));
         }
       },
       oneose() {
@@ -117,6 +226,7 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
         // moved syncedTo before this and the connection dropped, we'd never ask for the
         // older ones.
         caughtUp = true;
+        loaded.current = true;
         syncedTo.current = newest;
         setLoading(false);
       },
@@ -131,15 +241,29 @@ function PostList({ relay, handles, tag }: Props & { tag: string }) {
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
 
   return (
-    <section className="feed" aria-label="Posts">
-      {posts.map((event) => (
-        <Post
-          key={event.id}
-          event={event}
-          profile={profiles[event.pubkey]}
-          handle={handles.get(event.pubkey)}
-        />
-      ))}
-    </section>
+    <>
+      {/* No height of its own, so showing the button doesn't move the posts. */}
+      <div className="new-posts">
+        {waiting > 0 && (
+          <button type="button" onClick={showNew}>
+            <span aria-hidden="true">↑ </span>
+            {newPostsLabel(waiting)}
+          </button>
+        )}
+      </div>
+      <p className="visually-hidden" role="status">
+        {announcement}
+      </p>
+      <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
+        {posts.map((event) => (
+          <Post
+            key={event.id}
+            event={event}
+            profile={profiles[event.pubkey]}
+            handle={handles.get(event.pubkey)}
+          />
+        ))}
+      </section>
+    </>
   );
 }
