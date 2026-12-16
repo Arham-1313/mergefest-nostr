@@ -1,5 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import type { Filter, Relay } from "nostr-tools";
+import {
+  CALENDAR_KINDS,
+  isCalendarKind,
+  parseCalendarEvent,
+  type CalendarEvent,
+} from "../lib/events";
 import type { Handles } from "../lib/handles";
 import {
   emptyFeed,
@@ -10,13 +16,18 @@ import {
   type FeedPosts,
   type Profile,
 } from "../lib/posts";
+import { EventCard } from "./EventCard";
+import { Report } from "./Report";
 import { Post } from "./Post";
 
 type Props = {
   relay: Relay;
   handles: Handles;
   /** Your public key, if you're logged in. Your own new posts show straight away. */
-  me?: string;
+  currentPubkey?: string | null;
+  canCreateEvents?: boolean;
+  onEditEvent?: (event: CalendarEvent) => void;
+  secretKey?: Uint8Array | null;
 };
 
 // How long posts have to stop arriving before screen readers are told how many are new.
@@ -24,7 +35,7 @@ const ANNOUNCE_DELAY_MS = 1000;
 
 // Ask again for this much of what we already have. It covers posts made in the same second as
 // the last one we saw, and phones whose clocks are a little slow. Getting a post twice is
-// fine, because addPost skips the ones it has.
+// fine, because receivePost skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
 // nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
@@ -37,6 +48,7 @@ function currentTag() {
 }
 
 export function Feed(props: Props) {
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
   const [tag, setTag] = useState(currentTag);
 
   useEffect(() => {
@@ -66,7 +78,7 @@ export function Feed(props: Props) {
           </a>
         </div>
       )}
-      <PostList key={tag} {...props} tag={tag} />
+      <PostList key={revision + ":" + tag} {...props} tag={tag} refresh={refresh} />
     </div>
   );
 }
@@ -96,10 +108,20 @@ function firstVisiblePost(list: HTMLElement): Anchor | null {
 type Anchor = { id: string; top: number };
 
 /**
- * Matching posts, newest first. New ones appear as they arrive while you're at the top of the
- * feed. Further down they wait behind a "3 new posts" button, so what you're reading stays put.
+ * Matching posts and campus events, newest first. New ones appear as they arrive while you're at
+ * the top of the feed. Further down they wait behind a "3 new posts" button, so what you're
+ * reading stays put.
  */
-function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
+function PostList({
+  relay,
+  handles,
+  currentPubkey,
+  canCreateEvents,
+  onEditEvent,
+  secretKey,
+  tag,
+  refresh,
+}: Props & { tag: string; refresh: () => void }) {
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [loading, setLoading] = useState(true);
@@ -112,11 +134,13 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
   // After a reconnect, only what came later is fetched. Feed gives each tag its own PostList,
   // so changing tag starts again from 0.
   const syncedTo = useRef(0);
+  const visibility = useRef<string | null>(null);
 
   // Posts in the first load are never held back: there's nothing to read yet.
   const loaded = useRef(false);
 
   // The subscription below reads this, so that logging in doesn't start it again.
+  const me = currentPubkey ?? undefined;
   const myKey = useRef(me);
   useEffect(() => {
     myKey.current = me;
@@ -181,9 +205,9 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
     let caughtUp = false;
     let newest = syncedTo.current;
 
-    // Kind 1 is a post and kind 0 is a profile (name, about, picture). They're asked for
-    // separately so that lots of posts can't push the profiles out of the limit.
-    const filter: Filter = { kinds: [1], limit: 200 };
+    // Kind 1 is a post, kinds 31922/31923 are NIP-52 calendar events, and kind 0 is a profile.
+    // Profiles are asked for separately so lots of posts can't push them out of the limit.
+    const filter: Filter = { kinds: [1, ...CALENDAR_KINDS], limit: 200 };
     const profileFilter: Filter = { kinds: [0] };
     if (tag) filter["#t"] = [tag];
     if (syncedTo.current > 0) {
@@ -195,6 +219,7 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
     }
 
     const subscription = relay.subscribe([filter, profileFilter], {
+      label: "chaupal-feed",
       eoseTimeout: EOSE_TIMEOUT_MS,
       onevent(event) {
         // The relay accepts posts dated up to 15 minutes ahead. Using such a date as it is
@@ -206,13 +231,14 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
         if (event.kind === 0) {
           const profile = parseProfile(event);
           if (!profile) return;
-          // Only keep the newest profile for each key.
           setProfiles((current) => {
             const old = current[event.pubkey];
             if (old && old.createdAt >= profile.createdAt) return current;
             return { ...current, [event.pubkey]: profile };
           });
         } else {
+          // Skip calendar events whose start/end tags are missing, broken, or out of range.
+          if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return;
           const hold = loaded.current && scrolledDown(list.current);
           // Several posts can arrive before the page changes: keep the first place we saw.
           if (hold && !anchor.current) anchor.current = firstVisiblePost(list.current!);
@@ -231,11 +257,18 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
         setLoading(false);
       },
     });
+    // The relay sends the current version on subscribe and after each hide or unhide.
+    // An unchanged version keeps the normal incremental catch-up on reconnect.
+    subscription.oncustom = ([kind, , version]) => {
+      if (!active || kind !== "VISIBILITY" || !version) return;
+      if (visibility.current !== null && visibility.current !== version) refresh();
+      visibility.current = version;
+    };
     return () => {
       active = false;
       subscription.close();
     };
-  }, [relay, tag]);
+  }, [relay, tag, refresh]);
 
   if (loading) return <p className="muted">Loading posts…</p>;
   if (posts.length === 0) return <p className="muted">No posts yet. Say hello!</p>;
@@ -255,14 +288,32 @@ function PostList({ relay, handles, tag, me }: Props & { tag: string }) {
         {announcement}
       </p>
       <section className="feed" aria-label="Posts" ref={list} tabIndex={-1}>
-        {posts.map((event) => (
-          <Post
-            key={event.id}
-            event={event}
-            profile={profiles[event.pubkey]}
-            handle={handles.get(event.pubkey)}
-          />
-        ))}
+        {posts.map((event) => {
+          const calendarEvent = parseCalendarEvent(event);
+          if (calendarEvent) {
+            const canEdit = Boolean(canCreateEvents && currentPubkey === event.pubkey);
+            return (
+              <EventCard
+                key={`${event.pubkey}:${event.kind}:${calendarEvent.dTag}`}
+                event={calendarEvent}
+                profile={profiles[event.pubkey]}
+                handle={handles.get(event.pubkey)}
+                canEdit={canEdit}
+                onEdit={onEditEvent}
+              />
+            );
+          }
+          return (
+            <Post
+              key={event.id}
+              event={event}
+              profile={profiles[event.pubkey]}
+              handle={handles.get(event.pubkey)}
+            >
+              {secretKey && <Report post={event} relay={relay} secretKey={secretKey} />}
+            </Post>
+          );
+        })}
       </section>
     </>
   );

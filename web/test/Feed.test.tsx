@@ -76,7 +76,7 @@ describe("Feed after a reconnect", () => {
     const first = connectedRelay();
     const { rerender } = render(feed(first));
     expect(first.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], limit: 200 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], limit: 200 },
       { kinds: [0] },
     ]);
     send(first, [post("round one", NOW - 100)]);
@@ -86,7 +86,7 @@ describe("Feed after a reconnect", () => {
     rerender(feed(second));
     // Profiles have no hashtags, so only the posts are filtered by tag.
     expect(second.subscriptions[0].filters).toEqual([
-      { kinds: [1], "#t": ["quiz"], since: NOW - 160 },
+      { kinds: [1, 31922, 31923], "#t": ["quiz"], since: NOW - 160 },
       { kinds: [0], since: NOW - 160 },
     ]);
     send(second, [post("round two", NOW - 50), post("round one", NOW - 100)]);
@@ -198,7 +198,7 @@ describe("Feed while you're reading", () => {
   }
 
   /** A feed with three posts on screen, scrolled down to the third. */
-  function readingFeed(props: { me?: string } = {}) {
+  function readingFeed(props: { currentPubkey?: string } = {}) {
     const relay = connectedRelay();
     render(<Feed relay={relay as unknown as Relay} handles={new Map()} {...props} />);
     send(relay, [post("one", NOW - 100), post("two", NOW - 200), post("three", NOW - 300)]);
@@ -249,7 +249,7 @@ describe("Feed while you're reading", () => {
   });
 
   it("shows your own new post straight away, without the others", () => {
-    const relay = readingFeed({ me });
+    const relay = readingFeed({ currentPubkey: me });
     live(relay, post("theirs", NOW - 50), { ...post("mine", NOW), pubkey: me });
     expect(shownPosts()).toEqual(["mine", "one", "two", "three"]);
     expect(newPostsButton()).toHaveTextContent("1 new post");

@@ -1,4 +1,5 @@
 import type { Event } from "nostr-tools";
+import { replacementAddress, upsertFeedItem } from "./events";
 
 /** What a kind 0 event says about a person or club (NIP-01). */
 export type Profile = {
@@ -23,9 +24,11 @@ export type FeedPosts = { shown: Event[]; waiting: Event[] };
 export const emptyFeed: FeedPosts = { shown: [], waiting: [] };
 
 /**
- * Add a post that has just arrived. With `hold`, a post newer than everything on screen waits
- * instead of being shown. Your own posts always show, and so does a late post older than what's
- * on screen: it isn't new, so it isn't held or counted. `me` is your public key, if you have one.
+ * Add a post or calendar event that has just arrived. With `hold`, one newer than everything on
+ * screen waits instead of being shown. Your own posts always show, and so does a late post older
+ * than what's on screen: it isn't new, so it isn't held or counted. A new version of a calendar
+ * event already in the feed replaces it where it is, since it's an edit and not a new post.
+ * `me` is your public key, if you have one.
  */
 export function receivePost(
   feed: FeedPosts,
@@ -35,20 +38,28 @@ export function receivePost(
   const has = (p: Event) => p.id === post.id;
   if (feed.shown.some(has) || feed.waiting.some(has)) return feed;
 
+  const address = replacementAddress(post);
+  if (address !== null) {
+    const sameEvent = (p: Event) => replacementAddress(p) === address;
+    if (feed.waiting.some(sameEvent))
+      return { ...feed, waiting: upsertFeedItem(feed.waiting, post) };
+    if (feed.shown.some(sameEvent)) return { ...feed, shown: upsertFeedItem(feed.shown, post) };
+  }
+
   const mine = me !== undefined && post.pubkey === me;
   // Your own post goes to the top straight away, so it can't be what we compare with: anything
   // others posted in the meantime would then look old, and wouldn't be counted.
   const newestShown = feed.shown.find((p) => p.pubkey !== me)?.created_at ?? -Infinity;
   if (hold && !mine && post.created_at > newestShown) {
-    return { ...feed, waiting: addPost(feed.waiting, post) };
+    return { ...feed, waiting: upsertFeedItem(feed.waiting, post) };
   }
-  return { ...feed, shown: addPost(feed.shown, post) };
+  return { ...feed, shown: upsertFeedItem(feed.shown, post) };
 }
 
 /** Show every post that was waiting. */
 export function showWaiting(feed: FeedPosts): FeedPosts {
   if (feed.waiting.length === 0) return feed;
-  return { shown: feed.waiting.reduce(addPost, feed.shown), waiting: [] };
+  return { shown: feed.waiting.reduce(upsertFeedItem, feed.shown), waiting: [] };
 }
 
 /** Like "1 new post" or "3 new posts". */

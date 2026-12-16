@@ -100,6 +100,20 @@ describe("receivePost", () => {
     expect(ids(feed)).toEqual({ shown: ["mine", "old"], waiting: ["theirs"] });
   });
 
+  it("replaces an edited calendar event where it is, without counting it", () => {
+    const calendar = (id: string, createdAt: number, title: string) => ({
+      ...event(id, createdAt),
+      kind: 31923,
+      tags: [
+        ["d", "quiz-night"],
+        ["title", title],
+      ],
+    });
+    let feed = receivePost(onScreen, calendar("v1", 50, "Quiz night"), { hold: false });
+    feed = receivePost(feed, calendar("v2", 300, "Quiz night, now in LHC 004"), reading);
+    expect(ids(feed)).toEqual({ shown: ["v2", "old"], waiting: [] });
+  });
+
   it("holds your posts like anyone else's when you're not logged in", () => {
     const feed = receivePost(onScreen, mine("mine", 300), { hold: true });
     expect(ids(feed)).toEqual({ shown: ["old"], waiting: ["mine"] });
