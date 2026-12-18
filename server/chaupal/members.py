@@ -87,8 +87,13 @@ def main() -> int:
                 store.ban_member(args.handle)
                 print(f"Banned {args.handle}. Their old posts stay until they're hidden.")
             elif args.command == "unban":
-                store.unban_handle(args.handle)
-                print(f"Unbanned {args.handle}. They can join again.")
+                role = store.unban_handle(args.handle)
+                print(f"Unbanned {args.handle}. They can join again as a student.")
+                if role and role != "student":
+                    print(
+                        f"They were a {role} before the ban. An admin has to add them again "
+                        f"with --role {role}, using their public key from `members list`."
+                    )
             elif args.command == "reserve":
                 store.reserve_handle(args.handle)
                 print(f"Reserved {args.handle}.")

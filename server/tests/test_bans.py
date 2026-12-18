@@ -128,7 +128,7 @@ def test_admins_can_ban_and_unban_a_key(settings, new_key):
             "/api/admin/bans",
             headers={"Authorization": nip98(admin_key, "http://testserver/api/admin/bans", "GET")},
         ).json()
-        assert listing == [{"pubkey": target, "handle": "sam"}]
+        assert listing == [{"pubkey": target, "handle": "sam", "role": "student"}]
 
         response = client.delete(
             f"/api/admin/bans/{target}",
@@ -160,3 +160,14 @@ def test_admin_bans_refuse_non_admins_and_bad_keys(settings, new_key):
         )
         assert bad.status_code == 400
     app.state.store.close()
+
+
+def test_unbanning_a_club_says_its_role_has_to_be_added_again(store, run_members, new_key):
+    club = public_key(new_key())
+    store.add_member(club, "quizclub", "club")
+    assert run_members("ban", "quizclub").returncode == 0
+    result = run_members("unban", "quizclub")
+    assert result.returncode == 0
+    assert "join again as a student" in result.stdout
+    assert "--role club" in result.stdout
+    assert store.member(club) is None

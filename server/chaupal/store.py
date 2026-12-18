@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS relay_state (
 CREATE TABLE IF NOT EXISTS banned_keys (
     pubkey TEXT PRIMARY KEY,
     handle TEXT NOT NULL,
+    -- The role the key had, so unbanning can say what to restore. Blank if it wasn't a member.
+    role TEXT NOT NULL DEFAULT '',
     banned_at INTEGER NOT NULL
 );
 """
@@ -383,18 +385,27 @@ class Store:
             # Take the write lock before reading names so a concurrent add or reserve
             # command cannot change the result between the check and the insert.
             self.db.execute("BEGIN IMMEDIATE")
-            if self.is_banned(pubkey):
-                raise ValueError("this key has been banned")
-            if self.member_by_handle(handle):
-                raise ValueError("that handle is taken")
-            if self.member(pubkey):
-                raise ValueError("that key is already a member")
-            if check_protected:
-                self._check_protected_handle(handle)
-            self.db.execute(
-                "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
-                (pubkey, handle, role, int(time.time())),
-            )
+            self._insert_member(pubkey, handle, role, check_protected=check_protected)
+
+    def _insert_member(
+        self, pubkey: str, handle: str, role: str, *, check_protected: bool = False
+    ) -> None:
+        """Insert a member inside a transaction that already holds the write lock.
+
+        Every way of joining goes through here, so a banned key is refused on all of them.
+        """
+        if self.is_banned(pubkey):
+            raise ValueError("this key has been banned")
+        if self.member_by_handle(handle):
+            raise ValueError("that handle is taken")
+        if self.member(pubkey):
+            raise ValueError("that key is already a member")
+        if check_protected:
+            self._check_protected_handle(handle)
+        self.db.execute(
+            "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
+        )
 
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
@@ -411,7 +422,9 @@ class Store:
         return row is not None
 
     def banned(self) -> list[dict]:
-        rows = self.db.execute("SELECT pubkey, handle FROM banned_keys ORDER BY banned_at, pubkey")
+        rows = self.db.execute(
+            "SELECT pubkey, handle, role FROM banned_keys ORDER BY banned_at, pubkey"
+        )
         return [dict(row) for row in rows]
 
     def ban_member(self, handle: str) -> None:
@@ -420,40 +433,53 @@ class Store:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT pubkey FROM members WHERE handle = ?", (handle,)
+                "SELECT pubkey, role FROM members WHERE handle = ?", (handle,)
             ).fetchone()
             if row is None:
                 raise ValueError("no member has that handle")
-            self._ban(row["pubkey"], handle)
+            self._ban(row["pubkey"], handle, row["role"])
 
     def ban_key(self, pubkey: str) -> None:
         """Ban a key by its public key, e.g. the author of a reported post."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT handle FROM members WHERE pubkey = ?", (pubkey,)
+                "SELECT handle, role FROM members WHERE pubkey = ?", (pubkey,)
             ).fetchone()
-            self._ban(pubkey, row["handle"] if row else "")
+            if row is None:
+                self._ban(pubkey, "", "")
+            else:
+                self._ban(pubkey, row["handle"], row["role"])
 
-    def _ban(self, pubkey: str, handle: str) -> None:
+    def _ban(self, pubkey: str, handle: str, role: str) -> None:
         self.db.execute(
-            "INSERT OR REPLACE INTO banned_keys (pubkey, handle, banned_at) VALUES (?, ?, ?)",
-            (pubkey, handle, int(time.time())),
+            "INSERT OR REPLACE INTO banned_keys (pubkey, handle, role, banned_at) "
+            "VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
         )
         self.db.execute("DELETE FROM members WHERE pubkey = ?", (pubkey,))
 
-    def unban_handle(self, handle: str) -> None:
+    def unban_handle(self, handle: str) -> str:
+        """Lift a ban. Returns the role the key had, which isn't given back automatically."""
         check_handle(handle)
         with self.db:
-            cursor = self.db.execute("DELETE FROM banned_keys WHERE handle = ?", (handle,))
-            if cursor.rowcount == 0:
+            row = self.db.execute(
+                "SELECT role FROM banned_keys WHERE handle = ?", (handle,)
+            ).fetchone()
+            if row is None:
                 raise ValueError("no banned key has that handle")
+            self.db.execute("DELETE FROM banned_keys WHERE handle = ?", (handle,))
+            return row["role"]
 
-    def unban_key(self, pubkey: str) -> None:
+    def unban_key(self, pubkey: str) -> str:
         with self.db:
-            cursor = self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
-            if cursor.rowcount == 0:
+            row = self.db.execute(
+                "SELECT role FROM banned_keys WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if row is None:
                 raise ValueError("that key isn't banned")
+            self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
+            return row["role"]
 
     def remove_member(self, handle: str) -> None:
         check_handle(handle)
