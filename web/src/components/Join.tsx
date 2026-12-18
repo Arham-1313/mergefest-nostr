@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
 import { join } from "../lib/join";
 import { newSecretKey, parseSecretKey } from "../lib/keys";
@@ -15,6 +15,23 @@ export function Join({ relay, onReady }: Props) {
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // null until the server has said whether joining needs a sign-in with the institute account.
+  const [signInRequired, setSignInRequired] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/status")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((status) => {
+        if (active) setSignInRequired(Boolean(status?.sign_in_required));
+      })
+      .catch(() => {
+        if (active) setSignInRequired(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function joinWithNewKey(e: FormEvent) {
     e.preventDefault();
@@ -56,6 +73,14 @@ export function Join({ relay, onReady }: Props) {
 
   return (
     <section className="join">
+      {signInRequired && (
+        <p>
+          <a className="button" href="/api/auth/login">
+            Sign in with your institute account
+          </a>{" "}
+          <span className="muted">First, then come back here to join.</span>
+        </p>
+      )}
       {mode === "new" ? (
         <form onSubmit={joinWithNewKey}>
           <h2>Join Chaupal</h2>

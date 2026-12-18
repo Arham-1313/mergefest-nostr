@@ -1,0 +1,244 @@
+"""Sign-in with the institute's account, end to end against the fake provider in-process."""
+
+import base64
+import json
+import sqlite3
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from chaupal.app import create_app
+from chaupal.config import Settings
+from chaupal.events import public_key, sign_event
+from chaupal.fake_provider import CLIENT_ID, CLIENT_SECRET, create_provider
+from chaupal.signin import account_id
+
+SECRET = "s" * 64
+JOIN_URL = "http://testserver/api/join"
+PROVIDER = "http://provider.test"
+# The address the server asks the provider to send people back to.
+CALLBACK = "http://testserver/api/auth/callback"
+
+
+def auth_header(secret, url=JOIN_URL, method="POST"):
+    event = sign_event(secret, 27235, "", [["u", url], ["method", method]])
+    return "Nostr " + base64.b64encode(json.dumps(event).encode()).decode()
+
+
+@pytest.fixture
+def provider_app():
+    return create_provider(registered_redirect=CALLBACK)
+
+
+@pytest.fixture
+def signin_settings(tmp_path):
+    return Settings(
+        db_path=str(tmp_path / "signin.db"),
+        open_join=False,
+        oauth_authorize_url=f"{PROVIDER}/authorize",
+        oauth_token_url=f"{PROVIDER}/token",
+        oauth_userinfo_url=f"{PROVIDER}/userinfo",
+        oauth_client_id=CLIENT_ID,
+        oauth_client_secret=CLIENT_SECRET,
+        oauth_redirect_uri=CALLBACK,
+        secret=SECRET,
+    )
+
+
+@pytest.fixture
+def world(signin_settings, provider_app):
+    """The server and the provider, sharing one provider so codes and tokens line up."""
+    app = create_app(signin_settings, oauth_transport=httpx.ASGITransport(app=provider_app))
+    with TestClient(app) as client, TestClient(provider_app) as provider:
+        yield client, provider, app
+    app.state.store.close()
+
+
+def sign_in(client, provider, account="fake-0001"):
+    """Click through the sign-in in the browser. Leaves the sign-in cookie in `client`."""
+    start = client.get("/api/auth/login", follow_redirects=False)
+    assert start.status_code == 303
+    authorize = parse_qs(urlsplit(start.headers["location"]).query)
+    login = provider.get(
+        "/login-as",
+        params={
+            "client_id": CLIENT_ID,
+            "redirect_uri": CALLBACK,
+            "state": authorize["state"][0],
+            "code_challenge": authorize["code_challenge"][0],
+            "account": account,
+        },
+        follow_redirects=False,
+    )
+    back = client.get(login.headers["location"], follow_redirects=False)
+    return back
+
+
+def join(client, secret, handle):
+    return client.post(
+        "/api/join",
+        headers={"Authorization": auth_header(secret), "Content-Type": "application/json"},
+        content=json.dumps({"handle": handle}),
+    )
+
+
+def test_status_says_sign_in_is_required(world):
+    client, _, _ = world
+    assert client.get("/api/auth/status").json() == {"sign_in_required": True}
+
+
+def test_full_sign_in_then_join_links_the_account(world, new_key):
+    client, provider, app = world
+    back = sign_in(client, provider)
+    assert back.status_code == 303
+    assert back.headers["location"] == "/"
+    assert "chaupal_signin=" in back.headers["set-cookie"]
+    assert "HttpOnly" in back.headers["set-cookie"]
+
+    key = new_key()
+    response = join(client, key, "meera")
+    assert response.status_code == 201
+    assert response.json()["handle"] == "meera"
+    assert response.json()["role"] == "student"
+    assert client.cookies.get("chaupal_signin") is None  # the join used it up
+
+
+def test_joining_without_signing_in_is_refused(world, new_key):
+    client, _, _ = world
+    response = join(client, new_key(), "meera")
+    assert response.status_code == 401
+    assert response.json() == {"error": "sign in with your institute account first"}
+
+
+def test_the_sign_in_cannot_be_used_twice(world, new_key):
+    client, provider, _ = world
+    sign_in(client, provider)
+    assert join(client, new_key(), "meera").status_code == 201
+    # The cookie was used up by that join, so a second join with it is refused.
+    response = join(client, new_key(), "second")
+    assert response.status_code == 401
+
+
+def test_one_account_links_to_one_key(world, new_key):
+    client, provider, _ = world
+    first = new_key()
+    sign_in(client, provider)
+    assert join(client, first, "meera").status_code == 201
+
+    sign_in(client, provider)  # the same institute account again
+    response = join(client, new_key(), "other")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this institute account already has a key"}
+
+
+def test_one_key_links_to_one_account(world, new_key):
+    client, provider, _ = world
+    key = new_key()
+    sign_in(client, provider, "fake-0001")
+    assert join(client, key, "meera").status_code == 201
+
+    sign_in(client, provider, "fake-0002")
+    response = join(client, key, "other")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this key is already linked to another institute account"}
+
+
+def test_a_refused_join_keeps_the_sign_in_for_another_try(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider)
+    # A handle that's taken makes the join fail; the sign-in must survive it.
+    app.state.store.add_member(public_key(new_key()), "taken")
+    assert join(client, new_key(), "taken").status_code == 409
+    assert join(client, new_key(), "free").status_code == 201
+
+
+def test_a_state_that_was_never_issued_is_refused(world):
+    client, _, _ = world
+    response = client.get(
+        "/api/auth/callback", params={"code": "x", "state": "never-issued"}, follow_redirects=False
+    )
+    assert response.status_code == 400
+    assert "expired" in response.text
+
+
+def test_a_sign_in_can_only_finish_once(world):
+    client, provider, _ = world
+    start = client.get("/api/auth/login", follow_redirects=False)
+    authorize = parse_qs(urlsplit(start.headers["location"]).query)
+    login = provider.get(
+        "/login-as",
+        params={
+            "client_id": CLIENT_ID,
+            "redirect_uri": CALLBACK,
+            "state": authorize["state"][0],
+            "code_challenge": authorize["code_challenge"][0],
+            "account": "fake-0001",
+        },
+        follow_redirects=False,
+    )
+    callback = login.headers["location"]
+    assert client.get(callback, follow_redirects=False).status_code == 303
+    assert client.get(callback, follow_redirects=False).status_code == 400
+
+
+def test_an_expired_sign_in_is_refused(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider)
+    with sqlite3.connect(app.state.settings.db_path) as db:
+        db.execute("UPDATE sign_ins SET created_at = 0")
+    assert join(client, new_key(), "meera").status_code == 401
+
+
+def test_a_wrong_pkce_verifier_is_refused_by_the_provider(provider_app):
+    provider = TestClient(provider_app)
+    response = provider.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": "nope",
+            "redirect_uri": CALLBACK,
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+            "code_verifier": "wrong",
+        },
+    )
+    assert response.status_code == 400
+
+
+def test_nothing_identifying_is_stored_or_published(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider, "fake-0001")
+    assert join(client, new_key(), "meera").status_code == 201
+
+    assert "fake-0001" not in client.get("/.well-known/nostr.json").text
+    assert "fake-0001" not in client.get("/api/members").text
+    with sqlite3.connect(app.state.settings.db_path) as db:
+        dump = "\n".join(db.iterdump())
+    assert "fake-0001" not in dump
+    assert account_id(SECRET, "fake-0001") in dump
+
+
+def test_sign_in_needs_the_secret_when_it_is_configured(signin_settings):
+    signin_settings.secret = ""
+    with pytest.raises(SystemExit, match="CHAUPAL_SECRET"):
+        create_app(signin_settings)
+    signin_settings.secret = "short"
+    with pytest.raises(SystemExit, match="CHAUPAL_SECRET"):
+        create_app(signin_settings)
+
+
+def test_without_sign_in_configured_the_secret_is_not_needed(tmp_path):
+    app = create_app(Settings(db_path=str(tmp_path / "plain.db"), open_join=False))
+    with TestClient(app) as client:
+        assert client.get("/api/auth/status").json() == {"sign_in_required": False}
+        assert join(client, "1" * 64, "meera").status_code == 403
+    app.state.store.close()
+
+
+def test_open_joining_still_works_without_sign_in(tmp_path, new_key):
+    app = create_app(Settings(db_path=str(tmp_path / "open.db")))
+    with TestClient(app) as client:
+        assert join(client, new_key(), "meera").status_code == 201
+    app.state.store.close()

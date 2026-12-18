@@ -14,6 +14,7 @@ import time
 
 from .filters import matches
 from .handles import lookalike
+from .signin import SIGN_IN_SECONDS
 
 REPORT_KIND = 1984
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -60,6 +61,28 @@ CREATE TABLE IF NOT EXISTS feed (
 CREATE TABLE IF NOT EXISTS relay_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- Institute sign-in. An institute account id is stored as an HMAC (see signin.py), never as it
+-- came from the provider, and each account links to one key, and each key to one account.
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    account TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL UNIQUE,
+    linked_at INTEGER NOT NULL
+);
+
+-- A sign-in that has started: its state, and the PKCE verifier that goes with it.
+CREATE TABLE IF NOT EXISTS pending_sign_ins (
+    state TEXT PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+-- A finished sign-in waiting for its join. Only the hash of the cookie value is kept.
+CREATE TABLE IF NOT EXISTS sign_ins (
+    token_hash TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 """
 
@@ -376,16 +399,96 @@ class Store:
             # Take the write lock before reading names so a concurrent add or reserve
             # command cannot change the result between the check and the insert.
             self.db.execute("BEGIN IMMEDIATE")
-            if self.member_by_handle(handle):
-                raise ValueError("that handle is taken")
-            if self.member(pubkey):
-                raise ValueError("that key is already a member")
-            if check_protected:
-                self._check_protected_handle(handle)
+            self._insert_member(pubkey, handle, role, check_protected=check_protected)
+
+    def _insert_member(
+        self, pubkey: str, handle: str, role: str, *, check_protected: bool = False
+    ) -> None:
+        """Insert a member inside a transaction that already holds the write lock."""
+        if self.member_by_handle(handle):
+            raise ValueError("that handle is taken")
+        if self.member(pubkey):
+            raise ValueError("that key is already a member")
+        if check_protected:
+            self._check_protected_handle(handle)
+        self.db.execute(
+            "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
+            (pubkey, handle, role, int(time.time())),
+        )
+
+    # ----------------------------------------------------------------- sign-in
+
+    def save_pending_sign_in(self, state: str, verifier: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("pending_sign_ins", SIGN_IN_SECONDS)
             self.db.execute(
-                "INSERT INTO members (pubkey, handle, role, joined_at) VALUES (?, ?, ?, ?)",
-                (pubkey, handle, role, int(time.time())),
+                "INSERT INTO pending_sign_ins (state, verifier, created_at) VALUES (?, ?, ?)",
+                (state, verifier, time.time()),
             )
+
+    def take_pending_sign_in(self, state: str) -> str | None:
+        """The PKCE verifier for this state, used up. None if unknown or too old."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT verifier, created_at FROM pending_sign_ins WHERE state = ?", (state,)
+            ).fetchone()
+            self.db.execute("DELETE FROM pending_sign_ins WHERE state = ?", (state,))
+        if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+            return None
+        return row["verifier"]
+
+    def save_sign_in(self, token_hash: str, account: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._forget_older_than("sign_ins", SIGN_IN_SECONDS)
+            self.db.execute(
+                "INSERT INTO sign_ins (token_hash, account, created_at) VALUES (?, ?, ?)",
+                (token_hash, account, time.time()),
+            )
+
+    def _forget_older_than(self, table: str, seconds: float) -> None:
+        # Only the fixed table names above reach this, never user input.
+        self.db.execute(f"DELETE FROM {table} WHERE created_at < ?", (time.time() - seconds,))
+
+    def join_with_sign_in(
+        self, token_hash: str, pubkey: str, handle: str, *, check_protected: bool = True
+    ) -> None:
+        """Join as a student, linking the institute account the cookie proves to this key.
+
+        The cookie is used up in the same transaction, so it can't be used twice, and if the
+        join fails the cookie is left as it was. Raises ValueError with a message for the
+        person, and PermissionError if the sign-in isn't valid.
+        """
+        check_handle(handle)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT account, created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
+                raise PermissionError("sign in with your institute account first")
+            account = row["account"]
+
+            linked = self.db.execute(
+                "SELECT pubkey FROM linked_accounts WHERE account = ?", (account,)
+            ).fetchone()
+            if linked is not None and linked["pubkey"] != pubkey:
+                raise ValueError("this institute account already has a key")
+            key_owner = self.db.execute(
+                "SELECT account FROM linked_accounts WHERE pubkey = ?", (pubkey,)
+            ).fetchone()
+            if key_owner is not None and key_owner["account"] != account:
+                raise ValueError("this key is already linked to another institute account")
+
+            self._insert_member(pubkey, handle, "student", check_protected=check_protected)
+            if linked is None:
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+            self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
 
     def _check_protected_handle(self, handle: str) -> None:
         rows = self.db.execute(
