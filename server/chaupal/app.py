@@ -5,6 +5,7 @@ Run it with:
     uvicorn chaupal.app:create_app --factory --reload
 """
 
+import hmac
 import json
 import secrets
 from urllib.parse import urlencode
@@ -21,6 +22,8 @@ from .config import Settings
 from .relay import Relay
 from .signin import (
     COOKIE_NAME,
+    LOGIN_COOKIE_NAME,
+    LOGIN_COOKIE_PATH,
     SIGN_IN_SECONDS,
     account_id,
     challenge_for,
@@ -108,16 +111,22 @@ def create_app(
         )
 
     @app.get("/api/auth/status")
-    async def auth_status():
-        # The web app shows its sign-in button when this is true.
-        return {"sign_in_required": not settings.open_join and settings.oauth_enabled}
+    async def auth_status(request: Request):
+        # The web app uses these to show the sign-in link, or say that this browser is signed in.
+        # It can't read the cookie itself, because the cookie is HttpOnly.
+        cookie = request.cookies.get(COOKIE_NAME)
+        return {
+            "sign_in_required": not settings.open_join and settings.oauth_enabled,
+            "signed_in": bool(cookie) and store.sign_in_waiting(token_hash(cookie)),
+        }
 
     @app.get("/api/auth/login")
-    async def sign_in_start():
+    async def sign_in_start(request: Request):
         if not settings.oauth_enabled:
             raise HTTPException(404, "sign-in is not set up on this server")
         state, verifier = new_state(), new_verifier()
-        store.save_pending_sign_in(state, verifier)
+        login_cookie = secrets.token_urlsafe(32)
+        store.save_pending_sign_in(state, verifier, token_hash(login_cookie))
         query = urlencode(
             {
                 "response_type": "code",
@@ -130,9 +139,17 @@ def create_app(
             }
         )
         separator = "&" if "?" in settings.oauth_authorize_url else "?"
-        return RedirectResponse(
-            f"{settings.oauth_authorize_url}{separator}{query}", status_code=303
+        response = RedirectResponse(f"{settings.oauth_authorize_url}{separator}{query}", 303)
+        response.set_cookie(
+            LOGIN_COOKIE_NAME,
+            login_cookie,
+            max_age=SIGN_IN_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+            path=LOGIN_COOKIE_PATH,
         )
+        return response
 
     @app.get("/api/auth/callback")
     async def sign_in_callback(request: Request, code: str = "", state: str = "", error: str = ""):
@@ -140,11 +157,18 @@ def create_app(
             raise HTTPException(404, "sign-in is not set up on this server")
         if error or not code or not state:
             return PlainTextResponse("Sign-in was cancelled. Try again.\n", status_code=400)
-        verifier = store.take_pending_sign_in(state)
-        if verifier is None:
+        pending = store.peek_pending_sign_in(state)
+        if pending is None:
             return PlainTextResponse(
                 "This sign-in has expired or was already used. Try again.\n", status_code=400
             )
+        verifier, binding = pending
+        started_here = request.cookies.get(LOGIN_COOKIE_NAME, "")
+        if not started_here or not hmac.compare_digest(binding, token_hash(started_here)):
+            return PlainTextResponse(
+                "Open the sign-in in the same browser where you started it.\n", status_code=400
+            )
+        store.forget_pending_sign_in(state)
 
         try:
             async with httpx.AsyncClient(
@@ -181,6 +205,7 @@ def create_app(
         cookie_value = secrets.token_urlsafe(32)
         store.save_sign_in(token_hash(cookie_value), account_id(settings.secret, subject))
         response = RedirectResponse(settings.web_url, status_code=303)
+        response.delete_cookie(LOGIN_COOKIE_NAME, path=LOGIN_COOKIE_PATH)
         response.set_cookie(
             COOKIE_NAME,
             cookie_value,

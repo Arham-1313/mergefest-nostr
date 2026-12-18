@@ -86,7 +86,7 @@ def join(client, secret, handle):
 
 def test_status_says_sign_in_is_required(world):
     client, _, _ = world
-    assert client.get("/api/auth/status").json() == {"sign_in_required": True}
+    assert client.get("/api/auth/status").json() == {"sign_in_required": True, "signed_in": False}
 
 
 def test_full_sign_in_then_join_links_the_account(world, new_key):
@@ -232,7 +232,10 @@ def test_sign_in_needs_the_secret_when_it_is_configured(signin_settings):
 def test_without_sign_in_configured_the_secret_is_not_needed(tmp_path):
     app = create_app(Settings(db_path=str(tmp_path / "plain.db"), open_join=False))
     with TestClient(app) as client:
-        assert client.get("/api/auth/status").json() == {"sign_in_required": False}
+        assert client.get("/api/auth/status").json() == {
+            "sign_in_required": False,
+            "signed_in": False,
+        }
         assert join(client, "1" * 64, "meera").status_code == 403
     app.state.store.close()
 
@@ -242,3 +245,58 @@ def test_open_joining_still_works_without_sign_in(tmp_path, new_key):
     with TestClient(app) as client:
         assert join(client, new_key(), "meera").status_code == 201
     app.state.store.close()
+
+
+def callback_url_for(client, provider, account="fake-0001"):
+    """Start a sign-in in this browser, pick an account, and return the callback address."""
+    start = client.get("/api/auth/login", follow_redirects=False)
+    authorize = parse_qs(urlsplit(start.headers["location"]).query)
+    login = provider.get(
+        "/login-as",
+        params={
+            "client_id": CLIENT_ID,
+            "redirect_uri": CALLBACK,
+            "state": authorize["state"][0],
+            "code_challenge": authorize["code_challenge"][0],
+            "account": account,
+        },
+        follow_redirects=False,
+    )
+    return login.headers["location"]
+
+
+def test_a_callback_opened_in_another_browser_is_refused(world, new_key):
+    client, provider, app = world
+    callback = callback_url_for(client, provider)
+    # Someone else's browser has no login cookie, so it can't finish this sign-in.
+    stranger = TestClient(app)
+    response = stranger.get(callback, follow_redirects=False)
+    assert response.status_code == 400
+    assert "same browser" in response.text
+    assert "chaupal_signin" not in response.headers.get("set-cookie", "")
+    stranger.close()
+
+
+def test_the_refused_callback_does_not_stop_the_real_sign_in(world, new_key):
+    client, provider, app = world
+    callback = callback_url_for(client, provider)
+    TestClient(app).get(callback, follow_redirects=False)  # the wrong browser tries first
+    # The browser that started the sign-in can still finish it.
+    assert client.get(callback, follow_redirects=False).status_code == 303
+    assert join(client, new_key(), "meera").status_code == 201
+
+
+def test_a_callback_without_the_login_cookie_is_refused(world):
+    client, provider, app = world
+    callback = callback_url_for(client, provider)
+    client.cookies.clear()
+    assert client.get(callback, follow_redirects=False).status_code == 400
+
+
+def test_status_says_when_this_browser_is_signed_in(world, new_key):
+    client, provider, _ = world
+    assert client.get("/api/auth/status").json()["signed_in"] is False
+    sign_in(client, provider)
+    assert client.get("/api/auth/status").json()["signed_in"] is True
+    assert join(client, new_key(), "meera").status_code == 201
+    assert client.get("/api/auth/status").json()["signed_in"] is False

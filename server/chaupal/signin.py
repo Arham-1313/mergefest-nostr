@@ -12,6 +12,10 @@ import secrets
 # How long a sign-in can take from start to finish, and how long the cookie it leaves lasts.
 SIGN_IN_SECONDS = 10 * 60
 COOKIE_NAME = "chaupal_signin"
+# Set when a sign-in starts, and checked when it comes back, so a callback opened in another
+# browser (for example one someone sent you) can't finish someone else's sign-in.
+LOGIN_COOKIE_NAME = "chaupal_login"
+LOGIN_COOKIE_PATH = "/api/auth"
 
 
 def new_state() -> str:

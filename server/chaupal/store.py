@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 CREATE TABLE IF NOT EXISTS pending_sign_ins (
     state TEXT PRIMARY KEY,
     verifier TEXT NOT NULL,
+    -- Hash of the login cookie set in the same browser that started the sign-in.
+    binding TEXT NOT NULL,
     created_at REAL NOT NULL
 );
 
@@ -418,26 +420,40 @@ class Store:
 
     # ----------------------------------------------------------------- sign-in
 
-    def save_pending_sign_in(self, state: str, verifier: str) -> None:
+    def save_pending_sign_in(self, state: str, verifier: str, binding: str) -> None:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self._forget_older_than("pending_sign_ins", SIGN_IN_SECONDS)
             self.db.execute(
-                "INSERT INTO pending_sign_ins (state, verifier, created_at) VALUES (?, ?, ?)",
-                (state, verifier, time.time()),
+                "INSERT INTO pending_sign_ins (state, verifier, binding, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (state, verifier, binding, time.time()),
             )
 
-    def take_pending_sign_in(self, state: str) -> str | None:
-        """The PKCE verifier for this state, used up. None if unknown or too old."""
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute(
-                "SELECT verifier, created_at FROM pending_sign_ins WHERE state = ?", (state,)
-            ).fetchone()
-            self.db.execute("DELETE FROM pending_sign_ins WHERE state = ?", (state,))
+    def peek_pending_sign_in(self, state: str) -> tuple[str, str] | None:
+        """The PKCE verifier and browser binding for this state, if it's still pending.
+
+        Nothing is used up here, so a callback from the wrong browser doesn't spend the
+        sign-in of the person who started it. Call forget_pending_sign_in() once it's used.
+        """
+        row = self.db.execute(
+            "SELECT verifier, binding, created_at FROM pending_sign_ins WHERE state = ?", (state,)
+        ).fetchone()
         if row is None or time.time() - row["created_at"] > SIGN_IN_SECONDS:
             return None
-        return row["verifier"]
+        return row["verifier"], row["binding"]
+
+    def forget_pending_sign_in(self, state: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM pending_sign_ins WHERE state = ?", (state,))
+
+    def sign_in_waiting(self, token_hash: str) -> bool:
+        """Whether a finished sign-in is waiting to be used by this browser's cookie."""
+        row = self.db.execute(
+            "SELECT created_at FROM sign_ins WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        return row is not None and time.time() - row["created_at"] <= SIGN_IN_SECONDS
 
     def save_sign_in(self, token_hash: str, account: str) -> None:
         with self.db:

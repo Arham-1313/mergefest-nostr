@@ -5,7 +5,7 @@ import { Join } from "../src/components/Join";
 describe("Join with sign-in", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", async (url: string) =>
-      Response.json(url === "/api/auth/status" ? { sign_in_required: true } : {}),
+      Response.json(url === "/api/auth/status" ? { sign_in_required: true, signed_in: false } : {}),
     );
   });
   afterEach(() => {
@@ -24,6 +24,15 @@ describe("Join with sign-in", () => {
     render(<Join relay={null} onReady={() => {}} />);
     await act(async () => {});
     expect(fetchStatus).toHaveBeenCalledWith("/api/auth/status");
+    expect(screen.queryByRole("link", { name: /institute account/ })).not.toBeInTheDocument();
+  });
+
+  it("says so instead of asking for a sign-in when this browser is already signed in", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ sign_in_required: true, signed_in: true }));
+    render(<Join relay={null} onReady={() => {}} />);
+    expect(
+      await screen.findByText(/You're signed in with your institute account/),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /institute account/ })).not.toBeInTheDocument();
   });
 });

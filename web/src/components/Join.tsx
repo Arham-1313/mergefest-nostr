@@ -15,18 +15,23 @@ export function Join({ relay, onReady }: Props) {
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // null until the server has said whether joining needs a sign-in with the institute account.
-  const [signInRequired, setSignInRequired] = useState<boolean | null>(null);
+  // null until the server has said whether joining needs a sign-in with the institute account,
+  // and whether this browser already has one waiting.
+  const [sign, setSign] = useState<{ required: boolean; signedIn: boolean } | null>(null);
 
   useEffect(() => {
     let active = true;
     fetch("/api/auth/status")
       .then((response) => (response.ok ? response.json() : null))
       .then((status) => {
-        if (active) setSignInRequired(Boolean(status?.sign_in_required));
+        if (active)
+          setSign({
+            required: Boolean(status?.sign_in_required),
+            signedIn: Boolean(status?.signed_in),
+          });
       })
       .catch(() => {
-        if (active) setSignInRequired(false);
+        if (active) setSign({ required: false, signedIn: false });
       });
     return () => {
       active = false;
@@ -73,12 +78,17 @@ export function Join({ relay, onReady }: Props) {
 
   return (
     <section className="join">
-      {signInRequired && (
+      {sign?.required && !sign.signedIn && (
         <p>
           <a className="button" href="/api/auth/login">
             Sign in with your institute account
           </a>{" "}
           <span className="muted">First, then come back here to join.</span>
+        </p>
+      )}
+      {sign?.required && sign.signedIn && (
+        <p className="muted">
+          You're signed in with your institute account. Pick a handle to join.
         </p>
       )}
       {mode === "new" ? (
