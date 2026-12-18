@@ -7,17 +7,26 @@ export const reasons = {
   other: "Other",
 };
 
+// Profiles and calendar events can be replaced by a new version, so a report on one also names
+// its slot (NIP-01 "a" address: kind:pubkey:d). Then it still counts after the author edits it.
+const SLOT_KINDS = [0, 31922, 31923];
+
 export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8Array) {
   const target = ["e", post.id];
   const author = ["p", post.pubkey];
   // NIP-56 categorizes impersonation as a report about the author.
   (reason === "impersonation" ? author : target).push(reason);
+  const tags = [target, author];
+  if (SLOT_KINDS.includes(post.kind)) {
+    const d = post.tags.find((tag) => tag[0] === "d")?.[1] ?? "";
+    tags.splice(1, 0, ["a", `${post.kind}:${post.pubkey}:${d}`]);
+  }
   return finalizeEvent(
     {
       kind: 1984,
       created_at: Math.floor(Date.now() / 1000),
       content: "",
-      tags: [target, author],
+      tags,
     },
     key,
   );
