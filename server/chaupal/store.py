@@ -498,6 +498,16 @@ class Store:
             if key_owner is not None and key_owner["account"] != account:
                 raise ValueError("this key is already linked to another institute account")
 
+            if linked is None and key_owner is None and self.member(pubkey) is not None:
+                # A member who joined before sign-in was required. Link their account to the key
+                # they already hold, rather than making a second member with a new key.
+                self.db.execute(
+                    "INSERT INTO linked_accounts (account, pubkey, linked_at) VALUES (?, ?, ?)",
+                    (account, pubkey, int(time.time())),
+                )
+                self.db.execute("DELETE FROM sign_ins WHERE token_hash = ?", (token_hash,))
+                return
+
             self._insert_member(pubkey, handle, "student", check_protected=check_protected)
             if linked is None:
                 self.db.execute(

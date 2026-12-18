@@ -300,3 +300,43 @@ def test_status_says_when_this_browser_is_signed_in(world, new_key):
     assert client.get("/api/auth/status").json()["signed_in"] is True
     assert join(client, new_key(), "meera").status_code == 201
     assert client.get("/api/auth/status").json()["signed_in"] is False
+
+
+def test_a_member_who_joined_before_sign_in_links_their_key_without_a_second_member(world, new_key):
+    client, provider, app = world
+    key = new_key()
+    # Joined back when anyone could join: a member with no linked institute account.
+    app.state.store.add_member(public_key(key), "meera")
+    members_before = [m["pubkey"] for m in app.state.store.members()]
+
+    sign_in(client, provider, "fake-0001")
+    response = join(client, key, "meera")
+    assert response.status_code == 201
+    assert [m["pubkey"] for m in app.state.store.members()] == members_before
+    assert app.state.store.member(public_key(key))["handle"] == "meera"
+
+
+def test_a_linked_member_cannot_join_again_with_a_second_key(world, new_key):
+    client, provider, app = world
+    key = new_key()
+    app.state.store.add_member(public_key(key), "meera")
+    sign_in(client, provider, "fake-0001")
+    assert join(client, key, "meera").status_code == 201
+
+    # The same institute login with a brand-new key is refused: the account already has a key.
+    sign_in(client, provider, "fake-0001")
+    response = join(client, new_key(), "second")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this institute account already has a key"}
+    assert len(app.state.store.members()) == 1
+
+
+def test_a_member_with_no_link_still_cannot_join_with_a_new_key_under_another_login(world, new_key):
+    client, provider, app = world
+    key = new_key()
+    app.state.store.add_member(public_key(key), "meera")
+    sign_in(client, provider, "fake-0002")
+    # Linking a different login to this key is allowed once; a second key for it is not.
+    assert join(client, key, "meera").status_code == 201
+    sign_in(client, provider, "fake-0002")
+    assert join(client, new_key(), "second").status_code == 409
