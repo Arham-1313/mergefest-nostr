@@ -244,3 +244,33 @@ describe("NIP-25 likes", () => {
     expect(countLikes(reactions, postId, null)).toEqual({ count: 2, likedByMe: false });
   });
 });
+
+describe("receivePost with replies", () => {
+  const rootId = "1".repeat(64);
+  const elsewhere = "2".repeat(64);
+  const reading = { hold: true };
+  const ids = (feed: FeedPosts) => ({
+    shown: feed.shown.map((p) => p.id),
+    waiting: feed.waiting.map((p) => p.id),
+  });
+  const reply = (id: string, createdAt: number, to: string) =>
+    event(id, createdAt, "a reply", 1, "c".repeat(64), [["e", to, "", "root"]]);
+
+  const onScreen = receivePost(emptyFeed, event(rootId, 100), { hold: false });
+
+  it("shows a reply to a thread on screen straight away, without counting it", () => {
+    const feed = receivePost(onScreen, reply("r1", 300, rootId), reading);
+    expect(ids(feed)).toEqual({ shown: ["r1", rootId], waiting: [] });
+  });
+
+  it("holds a reply whose thread isn't on screen, like a new post", () => {
+    const feed = receivePost(onScreen, reply("r1", 300, elsewhere), reading);
+    expect(ids(feed)).toEqual({ shown: [rootId], waiting: ["r1"] });
+  });
+
+  it("still counts new posts that arrive after a reply was shown", () => {
+    let feed = receivePost(onScreen, reply("r1", 300, rootId), reading);
+    feed = receivePost(feed, event("new", 200), reading);
+    expect(ids(feed)).toEqual({ shown: ["r1", rootId], waiting: ["new"] });
+  });
+});

@@ -653,17 +653,50 @@ describe("Feed while you're reading", () => {
     expect(screen.getByRole("region", { name: "Posts" })).toHaveFocus();
   });
 
-  it("holds a new reply like a new post while you're reading, then shows it", () => {
-    const relay = readingFeed();
-    const reply: Event = { ...post("reply to one", NOW - 10), tags: [["e", "one", "", "reply"]] };
+  it("shows a reply in its thread straight away while you're reading, and keeps your place", () => {
+    const relay = connectedRelay();
+    render(feed(relay));
+    // Threads only link 64-character hex ids, so these posts use real-looking ones.
+    const root = { ...post("root", NOW - 100), id: "1".repeat(64) };
+    const middle = { ...post("middle", NOW - 200), id: "2".repeat(64) };
+    const reading = { ...post("reading", NOW - 300), id: "3".repeat(64) };
+    send(relay, [root, middle, reading]);
+    scrollTo(450);
+    const readingPost = () =>
+      [...document.querySelectorAll<HTMLElement>(".feed .post")].find(
+        (element) => element.dataset.id === reading.id,
+      )!;
+    const before = readingPost().getBoundingClientRect().top;
+
+    const reply: Event = {
+      ...post("a reply", NOW - 10),
+      id: "4".repeat(64),
+      tags: [["e", root.id, "", "root"]],
+    };
     live(relay, reply);
-    // A reply newer than what's on screen waits behind the button, like any other new post.
+
+    // It goes into its thread, under the root, and isn't counted as a new post.
+    expect(shownPosts()).toEqual(["root", "a reply", "middle", "reading"]);
+    expect(newPostsButton()).not.toBeInTheDocument();
+    // It landed above what you were reading, so the page scrolled to keep that post still.
+    expect(scrollBy).toHaveBeenCalledWith(0, POST_HEIGHT);
+    expect(readingPost().getBoundingClientRect().top).toBe(before);
+  });
+
+  it("holds a reply whose thread isn't on screen, like a new post", () => {
+    const relay = readingFeed();
+    const reply: Event = {
+      ...post("reply to an older post", NOW - 10),
+      id: "5".repeat(64),
+      tags: [["e", "9".repeat(64), "", "root"]],
+    };
+    live(relay, reply);
+    // There's no thread on screen to put it in, so it waits behind the button.
     expect(shownPosts()).toEqual(["one", "two", "three"]);
     expect(newPostsButton()).toHaveTextContent("1 new post");
 
     fireEvent.click(newPostsButton()!);
-    expect(shownPosts()).toHaveLength(4);
-    expect(shownPosts()).toContain("reply to one");
+    expect(shownPosts()).toContain("reply to an older post");
     expect(newPostsButton()).not.toBeInTheDocument();
   });
 

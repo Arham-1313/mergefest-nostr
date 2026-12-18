@@ -1,5 +1,6 @@
 import { finalizeEvent, type Event } from "nostr-tools";
 import { replacementAddress, upsertFeedItem } from "./events";
+import { parseThread } from "./threads";
 
 /** What a kind 0 event says about a person or club (NIP-01). */
 export type Profile = {
@@ -46,10 +47,22 @@ export function receivePost(
     if (feed.shown.some(sameEvent)) return { ...feed, shown: upsertFeedItem(feed.shown, post) };
   }
 
+  // A reply to a thread that's on screen shows straight away, in its thread, and isn't counted.
+  // It doesn't go to the top, so the "new posts" button couldn't show it to you, and the feed
+  // keeps your place if it lands above what you're reading.
+  const thread = post.kind === 1 ? parseThread(post.tags) : null;
+  if (thread) {
+    const inThread = (p: Event) => p.id === thread.parentId || p.id === thread.rootId;
+    if (feed.shown.some(inThread)) return { ...feed, shown: upsertFeedItem(feed.shown, post) };
+  }
+
   const mine = me !== undefined && post.pubkey === me;
   // Your own post goes to the top straight away, so it can't be what we compare with: anything
-  // others posted in the meantime would then look old, and wouldn't be counted.
-  const newestShown = feed.shown.find((p) => p.pubkey !== me)?.created_at ?? -Infinity;
+  // others posted in the meantime would then look old, and wouldn't be counted. Replies are left
+  // out for the same reason, since they show in their threads, not at the top.
+  const newestShown =
+    feed.shown.find((p) => p.pubkey !== me && !(p.kind === 1 && parseThread(p.tags)))?.created_at ??
+    -Infinity;
   if (hold && !mine && post.created_at > newestShown) {
     return { ...feed, waiting: upsertFeedItem(feed.waiting, post) };
   }
