@@ -340,3 +340,30 @@ def test_a_member_with_no_link_still_cannot_join_with_a_new_key_under_another_lo
     assert join(client, key, "meera").status_code == 201
     sign_in(client, provider, "fake-0002")
     assert join(client, new_key(), "second").status_code == 409
+
+
+def test_a_banned_key_cannot_join_with_a_sign_in(world, new_key):
+    client, provider, app = world
+    key = new_key()
+    app.state.store.add_member(public_key(key), "meera")
+    app.state.store.ban_member("meera")
+
+    sign_in(client, provider, "fake-0001")
+    response = join(client, key, "meera")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this key has been banned"}
+    assert app.state.store.member(public_key(key)) is None
+
+
+def test_a_banned_member_cannot_come_back_with_a_new_key_through_the_same_login(world, new_key):
+    client, provider, app = world
+    key = new_key()
+    sign_in(client, provider, "fake-0001")
+    assert join(client, key, "meera").status_code == 201
+    app.state.store.ban_member("meera")
+
+    # Same institute login, brand-new key: the login is still linked to the banned key.
+    sign_in(client, provider, "fake-0001")
+    response = join(client, new_key(), "meera2")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this institute account already has a key"}
