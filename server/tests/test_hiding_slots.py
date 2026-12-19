@@ -235,3 +235,35 @@ def test_the_admin_can_hide_a_slot_by_address_after_an_edit(settings, new_key):
         )
         assert stranger.status_code == 403
     app.state.store.close()
+
+
+def test_a_hidden_event_does_not_come_back_through_tag_filters(store, new_key):
+    author = new_key()
+    key = public_key(author)
+
+    def tagged(title, created_at):
+        tags = [["d", "quiz-1"], ["title", title], ["start", str(START)], ["t", "quiz"]]
+        return sign_event(author, 31923, "", tags, created_at=created_at)
+
+    event = tagged("Offensive title", 1765000100)
+    store.add_event(event)
+    by_tag = [
+        {"kinds": [31923], "#d": ["quiz-1"]},  # starts from the tag index
+        {"#t": ["quiz"]},  # starts from the tag index, any kind
+        {"kinds": [31923], "#t": ["quiz"]},
+        {"#d": ["quiz-1", "another-event"]},  # several values: one branch each
+        {"authors": [key], "#d": ["quiz-1"]},  # an author lookup checks tags per event
+    ]
+    # Before the hide, every one of these finds the event.
+    for filter_ in by_tag:
+        assert store.query([filter_], 10) == [event], filter_
+
+    store.set_hidden(event["id"], True)
+    for filter_ in by_tag:
+        assert store.query([filter_], 10) == [], filter_
+
+    # A new version with the same d is still hidden on every path.
+    newer = tagged("Still offensive", 1765000200)
+    store.add_event(newer)
+    for filter_ in by_tag:
+        assert store.query([filter_], 10) == [], filter_
