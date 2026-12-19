@@ -731,7 +731,8 @@ class Store:
         """Join as a student, linking the institute account the cookie proves to this key.
 
         The cookie is used up in the same transaction, so it can't be used twice, and if the
-        join fails the cookie is left as it was. Raises ValueError with a message for the
+        join fails the cookie is left as it was. Only a student's key can be linked: the key
+        of a club, bhawan or department is refused. Raises ValueError with a message for the
         person, and PermissionError if the sign-in isn't valid.
         """
         check_handle(handle)
@@ -744,6 +745,12 @@ class Store:
                 raise PermissionError("sign in with your institute account first")
             account = row["account"]
 
+            member = self.member(pubkey)
+            if member is not None and member["role"] != "student":
+                # A club's key is shared and handed on, so it must never be tied to one
+                # person's account. Raising here leaves the sign-in for their own key.
+                raise ValueError(f"sign in from your own account, not the {member['role']}'s")
+
             linked = self.db.execute(
                 "SELECT pubkey FROM linked_accounts WHERE account = ?", (account,)
             ).fetchone()
@@ -755,7 +762,7 @@ class Store:
             if key_owner is not None and key_owner["account"] != account:
                 raise ValueError("this key is already linked to another institute account")
 
-            if linked is None and key_owner is None and self.member(pubkey) is not None:
+            if linked is None and key_owner is None and member is not None:
                 # A member who joined before sign-in was required. Link their account to the key
                 # they already hold, rather than making a second member with a new key.
                 self.db.execute(

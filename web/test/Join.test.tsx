@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { nip19 } from "nostr-tools";
-import { newSecretKey } from "../src/lib/keys";
+import { newSecretKey, publicKeyOf } from "../src/lib/keys";
 import { Join } from "../src/components/Join";
 
 describe("Join with sign-in", () => {
@@ -59,5 +59,80 @@ describe("Join with sign-in", () => {
     await waitFor(() => expect(onReady).toHaveBeenCalled());
     expect(requests.some((r) => r.url.endsWith("/api/join") && r.method === "POST")).toBe(true);
     expect(onReady.mock.calls[0][0]).toEqual(key);
+  });
+
+  it("doesn't ask a key that has already joined for a handle", async () => {
+    const key = newSecretKey();
+    const joins: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      if (url === "/api/auth/status")
+        return Response.json({ sign_in_required: true, signed_in: true });
+      if (url === "/.well-known/nostr.json")
+        return Response.json({ names: { meera: publicKeyOf(key) } });
+      joins.push(JSON.parse(init?.body ?? "{}").handle);
+      return Response.json({ handle: "meera" }, { status: 201 });
+    });
+    const onReady = vi.fn();
+    render(<Join relay={null} onReady={onReady} />);
+    await screen.findByText(/You're signed in with your institute account/);
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    // Until the key is pasted, it could be a new one that needs a handle.
+    expect(await screen.findByLabelText("Handle")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Secret key"), {
+      target: { value: nip19.nsecEncode(key) },
+    });
+
+    expect(await screen.findByText(/This key has already joined as meera/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Handle")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Use this key" }));
+    await waitFor(() => expect(onReady).toHaveBeenCalled());
+    expect(joins).toEqual(["meera"]);
+  });
+
+  it("asks a key that hasn't joined for a handle, without a hint about an old one", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url === "/api/auth/status"
+        ? Response.json({ sign_in_required: true, signed_in: true })
+        : Response.json({ names: { meera: publicKeyOf(newSecretKey()) } }),
+    );
+    render(<Join relay={null} onReady={() => {}} />);
+    await screen.findByText(/You're signed in with your institute account/);
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    fireEvent.change(screen.getByLabelText("Secret key"), {
+      target: { value: nip19.nsecEncode(newSecretKey()) },
+    });
+
+    expect(screen.getByLabelText("Handle")).toBeInTheDocument();
+    expect(screen.queryByText(/already joined/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/handle you joined with/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use this key" })).toBeDisabled();
+  });
+
+  it("shows why the server refused a club's key", async () => {
+    const key = newSecretKey();
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/auth/status")
+        return Response.json({ sign_in_required: true, signed_in: true });
+      if (url === "/.well-known/nostr.json")
+        return Response.json({ names: { quizclub: publicKeyOf(key) } });
+      return Response.json(
+        { error: "sign in from your own account, not the club's" },
+        { status: 409 },
+      );
+    });
+    const onReady = vi.fn();
+    render(<Join relay={null} onReady={onReady} />);
+    await screen.findByText(/You're signed in with your institute account/);
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    fireEvent.change(screen.getByLabelText("Secret key"), {
+      target: { value: nip19.nsecEncode(key) },
+    });
+    await screen.findByText(/This key has already joined as quizclub/);
+    fireEvent.click(screen.getByRole("button", { name: "Use this key" }));
+
+    expect(
+      await screen.findByText("sign in from your own account, not the club's"),
+    ).toBeInTheDocument();
+    expect(onReady).not.toHaveBeenCalled();
   });
 });

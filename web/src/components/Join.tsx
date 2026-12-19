@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { finalizeEvent, type Relay } from "nostr-tools";
+import { fetchHandles, type Handles } from "../lib/handles";
 import { join } from "../lib/join";
-import { newSecretKey, parseSecretKey } from "../lib/keys";
+import { newSecretKey, parseSecretKey, publicKeyOf } from "../lib/keys";
 
 type Props = {
   relay: Relay | null;
@@ -71,6 +72,33 @@ export function Join({ relay, onReady }: Props) {
   // member), so the account is tied to it. Otherwise it's only used on this browser.
   const linking = Boolean(sign?.required && sign.signedIn);
 
+  // Who is a member already, to tell whether a pasted key needs a handle. If this can't be
+  // fetched, the handle is asked for anyway, and the server ignores it for a member.
+  const [members, setMembers] = useState<Handles | null>(null);
+  useEffect(() => {
+    if (!linking) return;
+    let active = true;
+    fetchHandles()
+      .then((handles) => {
+        if (active) setMembers(handles);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [linking]);
+
+  // The handle the pasted key already has here. The server keeps it when it links the
+  // account to the key, so there's no handle to pick.
+  const memberHandle = useMemo(() => {
+    if (!members) return null;
+    try {
+      return members.get(publicKeyOf(parseSecretKey(pasted))) ?? null;
+    } catch {
+      return null;
+    }
+  }, [members, pasted]);
+
   async function submitExistingKey(e: FormEvent) {
     e.preventDefault();
     setError("");
@@ -87,7 +115,7 @@ export function Join({ relay, onReady }: Props) {
     }
     setBusy(true);
     try {
-      await join(handle.trim().toLowerCase(), secretKey);
+      await join(memberHandle ?? handle.trim().toLowerCase(), secretKey);
       onReady(secretKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -143,21 +171,6 @@ export function Join({ relay, onReady }: Props) {
         <form onSubmit={submitExistingKey}>
           <h2>Use your key</h2>
           <p className="muted">Paste your secret key. It never leaves this browser.</p>
-          {linking && (
-            <label>
-              Handle
-              <input
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-                placeholder="meera"
-                autoComplete="off"
-                required
-              />
-              <span className="muted">
-                If you joined before sign-in was required, use the handle you joined with.
-              </span>
-            </label>
-          )}
           <label>
             Secret key
             <input
@@ -169,8 +182,29 @@ export function Join({ relay, onReady }: Props) {
               required
             />
           </label>
+          {linking && memberHandle && (
+            <p className="muted">
+              This key has already joined as {memberHandle}. Your institute account will be linked
+              to it.
+            </p>
+          )}
+          {linking && !memberHandle && (
+            <label>
+              Handle
+              <input
+                value={handle}
+                onChange={(e) => setHandle(e.target.value)}
+                placeholder="meera"
+                autoComplete="off"
+                required
+              />
+            </label>
+          )}
           {error && <p className="error">{error}</p>}
-          <button type="submit" disabled={busy || !pasted.trim() || (linking && !handle.trim())}>
+          <button
+            type="submit"
+            disabled={busy || !pasted.trim() || (linking && !memberHandle && !handle.trim())}
+          >
             {busy ? "Linking…" : "Use this key"}
           </button>
           <button type="button" className="link" onClick={() => (setMode("new"), setError(""))}>

@@ -345,6 +345,28 @@ def test_a_member_with_no_link_still_cannot_join_with_a_new_key_under_another_lo
     assert join(client, new_key(), "second").status_code == 409
 
 
+@pytest.mark.parametrize("role", ["club", "bhawan", "department"])
+def test_a_sign_in_is_never_linked_to_the_key_of_a_club_bhawan_or_department(world, new_key, role):
+    client, provider, app = world
+    store = app.state.store
+    shared, own = new_key(), new_key()
+    store.add_member(public_key(shared), "quizclub", role)
+
+    # The secretary goes through the sign-in while the app is using the club's key.
+    sign_in(client, provider)
+    refused = join(client, shared, "quizclub")
+    assert refused.status_code == 409
+    assert refused.json() == {"error": f"sign in from your own account, not the {role}'s"}
+    assert store.db.execute("SELECT COUNT(*) FROM linked_accounts").fetchone()[0] == 0
+    assert store.member(public_key(shared))["role"] == role
+
+    # The sign-in wasn't used up, so they can join with their own key straight away.
+    assert client.get("/api/auth/status").json()["signed_in"] is True
+    assert join(client, own, "meera").status_code == 201
+    linked = store.db.execute("SELECT pubkey FROM linked_accounts").fetchall()
+    assert [row["pubkey"] for row in linked] == [public_key(own)]
+
+
 def test_a_banned_key_cannot_join_with_a_sign_in(world, new_key):
     client, provider, app = world
     key = new_key()
