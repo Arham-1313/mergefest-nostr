@@ -75,6 +75,18 @@ export function showWaiting(feed: FeedPosts): FeedPosts {
   return { shown: feed.waiting.reduce(upsertFeedItem, feed.shown), waiting: [] };
 }
 
+/**
+ * How many new posts the button stands for. A reply to a post that's also waiting shows inside
+ * that post's thread once they're shown, so it isn't counted as a post of its own.
+ */
+export function newPostCount(feed: FeedPosts): number {
+  const waitingIds = new Set(feed.waiting.map((p) => p.id));
+  return feed.waiting.filter((p) => {
+    const thread = p.kind === 1 ? parseThread(p.tags) : null;
+    return !(thread && (waitingIds.has(thread.parentId) || waitingIds.has(thread.rootId)));
+  }).length;
+}
+
 /** Like "1 new post" or "3 new posts". */
 export function newPostsLabel(count: number): string {
   return `${count} new ${count === 1 ? "post" : "posts"}`;

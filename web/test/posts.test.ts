@@ -5,6 +5,7 @@ import {
   buildLikeEvent,
   countLikes,
   emptyFeed,
+  newPostCount,
   isLikeEvent,
   newPostsLabel,
   parseProfile,
@@ -272,5 +273,30 @@ describe("receivePost with replies", () => {
     let feed = receivePost(onScreen, reply("r1", 300, rootId), reading);
     feed = receivePost(feed, event("new", 200), reading);
     expect(ids(feed)).toEqual({ shown: ["r1", rootId], waiting: ["new"] });
+  });
+});
+
+describe("newPostCount", () => {
+  const rootId = "1".repeat(64);
+  it("doesn't count a reply to a post that's also waiting", () => {
+    const feed = {
+      shown: [],
+      waiting: [
+        event("r1", 300, "a reply", 1, "c".repeat(64), [["e", rootId, "", "root"]]),
+        event(rootId, 200),
+        event("other", 100),
+      ],
+    };
+    expect(newPostCount(feed)).toBe(2);
+  });
+
+  it("counts a reply whose thread isn't waiting, since it shows on its own", () => {
+    const feed = {
+      shown: [],
+      waiting: [
+        event("r1", 300, "a reply", 1, "c".repeat(64), [["e", "9".repeat(64), "", "root"]]),
+      ],
+    };
+    expect(newPostCount(feed)).toBe(1);
   });
 });

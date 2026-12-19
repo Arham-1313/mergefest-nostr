@@ -15,6 +15,7 @@ import {
   buildLikeEvent,
   countLikes,
   emptyFeed,
+  newPostCount,
   newPostsLabel,
   parseProfile,
   receivePost,
@@ -229,7 +230,7 @@ function PostList({
 }: Props & { tag: string; pageSize: number | null; refresh: () => void }) {
   const [feed, setFeed] = useState<FeedPosts>(emptyFeed);
   const items = feed.shown;
-  const waiting = feed.waiting.length;
+  const waiting = newPostCount(feed);
   const list = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
@@ -295,13 +296,15 @@ function PostList({
   }, []);
 
   // Screen readers hear the count once posts stop arriving, not once for every post in a burst.
-  const [settled, setSettled] = useState(0);
+  // This remembers which waiting posts settled, not how many: after they're shown, a new burst
+  // that passes the same number on its way up mustn't look settled.
+  const [settled, setSettled] = useState<Event[] | null>(null);
   useEffect(() => {
-    if (waiting === 0) return;
-    const timer = setTimeout(() => setSettled(waiting), ANNOUNCE_DELAY_MS);
+    if (feed.waiting.length === 0) return;
+    const timer = setTimeout(() => setSettled(feed.waiting), ANNOUNCE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [waiting]);
-  const announcement = waiting > 0 && settled === waiting ? newPostsLabel(waiting) : "";
+  }, [feed.waiting]);
+  const announcement = waiting > 0 && settled === feed.waiting ? newPostsLabel(waiting) : "";
 
   function showNew() {
     scrollUp.current = true;

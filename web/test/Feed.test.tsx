@@ -741,6 +741,43 @@ describe("Feed while you're reading", () => {
     expect(status).toHaveTextContent("3 new posts");
   });
 
+  it("doesn't announce a second, bigger burst while it's still arriving", () => {
+    const relay = readingFeed();
+    const status = screen.getByRole("status");
+    // A first burst of three settles and is announced.
+    live(relay, post("a", NOW - 30), post("b", NOW - 29), post("c", NOW - 28));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(status).toHaveTextContent("3 new posts");
+    fireEvent.click(newPostsButton()!);
+    expect(status).toBeEmptyDOMElement();
+
+    // A second burst of ten arrives a post at a time. When the third lands, the count is 3
+    // again, but it's still arriving, so nothing should be announced yet.
+    for (let i = 0; i < 10; i++) {
+      live(relay, post(`burst ${i}`, NOW - 20 + i));
+      act(() => vi.advanceTimersByTime(100));
+      expect(status).toBeEmptyDOMElement();
+    }
+    act(() => vi.advanceTimersByTime(1000));
+    expect(status).toHaveTextContent("10 new posts");
+  });
+
+  it("counts a reply to a waiting post as part of that post, not a new one", () => {
+    const relay = readingFeed();
+    const waitingPost: Event = { ...post("a new post", NOW - 30), id: "6".repeat(64) };
+    const reply: Event = {
+      ...post("a reply to it", NOW - 20),
+      id: "7".repeat(64),
+      tags: [["e", waitingPost.id, "", "root"]],
+    };
+    live(relay, waitingPost, reply);
+    // The reply will show inside the new post's thread, so the button stands for one post.
+    expect(newPostsButton()).toHaveTextContent("1 new post");
+
+    fireEvent.click(newPostsButton()!);
+    expect(shownPosts()).toEqual(["a new post", "a reply to it", "one", "two", "three"]);
+  });
+
   it("doesn't hold back posts that come with the first load", () => {
     const relay = connectedRelay();
     render(feed(relay));
