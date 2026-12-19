@@ -1,8 +1,13 @@
 """Reporting and hiding profiles and calendar events, which can be replaced by a new version."""
 
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 
+import httpx
+from fastapi.testclient import TestClient
+
+from chaupal.app import create_app
 from chaupal.events import public_key, sign_event
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -148,3 +153,85 @@ def test_hiding_a_post_still_works(store, member_key):
     assert store.query([{"kinds": [1]}], 10) == []
     assert store.set_hidden(post["id"], False)
     assert store.query([{"kinds": [1]}], 10) == [post]
+
+
+def bad_report(reporter, address, extra_tags=()):
+    tags = [["a", address], ["p", "a" * 64, "profanity"], *extra_tags]
+    return sign_event(reporter, 1984, "", tags)
+
+
+def test_a_malformed_report_does_not_block_the_queue(store, new_key, member_key):
+    author = new_key()
+    good = profile(author, "abusive name", 1765000100)
+    store.add_event(good)
+    store.add_event(report(member_key, good))
+    # A superscript two passes isdigit() but int() rejects it, and other broken addresses too.
+    for address in ["²:" + "a" * 64 + ":", "0:not-a-key:", "0:" + "a" * 64, "99:" + "a" * 64 + ":"]:
+        store.add_event(bad_report(new_key(), address))
+
+    [item] = store.reported_posts()
+    assert item["post"]["id"] == good["id"]
+
+
+def test_a_profile_address_ignores_any_d_value(store, new_key, member_key):
+    author = new_key()
+    first = profile(author, "abusive name", 1765000100)
+    store.add_event(first)
+    store.add_event(report(member_key, first))
+    # The web app used to put a "d" on a profile's address, which made the report vanish.
+    address = f"0:{public_key(author)}:something"
+    store.add_event(bad_report(member_key, address))
+    [item] = store.reported_posts()
+    assert item["post"]["id"] == first["id"]
+
+
+def test_hiding_a_profile_by_address_still_works_after_an_edit(store, new_key):
+    author = new_key()
+    key = public_key(author)
+    first = profile(author, "abusive name", 1765000100)
+    store.add_event(first)
+    assert store.set_hidden_address(f"0:{key}:", True)
+
+    newer = profile(author, "another name", 1765000200)
+    store.add_event(newer)
+    assert query_kind(store, 0, key) == []
+    assert store.set_hidden_address(f"0:{key}:", False)
+    assert query_kind(store, 0, key) == [newer]
+
+
+def test_an_address_that_is_not_a_slot_is_refused(store, new_key):
+    author = new_key()
+    store.add_event(profile(author, "a name", 1765000100))
+    assert store.set_hidden_address(f"1:{public_key(author)}:", True) is False
+    assert store.set_hidden_address("²:" + "a" * 64 + ":", True) is False
+    assert store.set_hidden_address("0:not-a-key:", True) is False
+    assert store.set_hidden_address(f"0:{'b' * 64}:", True) is False
+
+
+def test_the_admin_can_hide_a_slot_by_address_after_an_edit(settings, new_key):
+    admin_key = new_key()
+    settings.admins = frozenset({public_key(admin_key)})
+    app = create_app(settings)
+    author = new_key()
+    app.state.store.add_event(profile(author, "abusive name", 1765000100))
+    address = f"0:{public_key(author)}:"
+    app.state.store.add_event(profile(author, "newer name", 1765000200))
+
+    # Sign the URL exactly as the client sends it, with the query encoded.
+    url = str(httpx.URL("http://testserver/api/admin/slots/hide", params={"address": address}))
+    event = sign_event(admin_key, 27235, "", [["u", url], ["method", "POST"]])
+    header = "Nostr " + base64.b64encode(json.dumps(event).encode()).decode()
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/admin/slots/hide", params={"address": address}, headers={"Authorization": header}
+        )
+        assert response.status_code == 200
+        assert app.state.store.query([{"kinds": [0], "authors": [public_key(author)]}], 10) == []
+
+        stranger = client.post(
+            "/api/admin/slots/hide",
+            params={"address": "0:" + "c" * 64 + ":"},
+            headers={"Authorization": header},
+        )
+        assert stranger.status_code == 403
+    app.state.store.close()

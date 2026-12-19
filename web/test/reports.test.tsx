@@ -214,7 +214,8 @@ it("lets members report a profile from a post and a calendar event from its card
     handlers.onevent?.(calendar);
     handlers.oneose?.();
   });
-  expect(screen.getByText("Report profile")).toBeInTheDocument();
+  // The author's post and the event card both offer "Report profile", since both are theirs.
+  expect(screen.getAllByText("Report profile")).toHaveLength(2);
   expect(screen.getByText("Report event")).toBeInTheDocument();
 });
 
@@ -281,4 +282,55 @@ it("shows a reported calendar event as an event card in the admin queue", async 
   fireEvent.click(await screen.findByText("Review reports"));
   expect(await screen.findByText("Offensive event")).toBeInTheDocument();
   expect(screen.getByText("2 reporters")).toBeInTheDocument();
+});
+
+it("ignores a d tag on a profile when it signs the report's slot address", () => {
+  const author = newSecretKey();
+  const profileWithD = finalizeEvent(
+    {
+      kind: 0,
+      content: JSON.stringify({ name: "Rude Name" }),
+      tags: [["d", "leftover"]],
+      created_at: 1,
+    },
+    author,
+  );
+  expect(signReport(profileWithD, "profanity", newSecretKey()).tags).toContainEqual([
+    "a",
+    `0:${profileWithD.pubkey}:`,
+  ]);
+});
+
+it("hides a reported profile by its address, so an edit doesn't break the hide", async () => {
+  const address = `0:${"a".repeat(64)}:`;
+  const profileEvent = finalizeEvent(
+    { kind: 0, content: JSON.stringify({ name: "Rude Name" }), tags: [], created_at: 1 },
+    newSecretKey(),
+  );
+  const summary = {
+    post: profileEvent,
+    reporter_count: 1,
+    reasons: ["profanity"],
+    hidden: false,
+    address,
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([summary]))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json([{ ...summary, hidden: true }]));
+  vi.stubGlobal("fetch", request);
+  render(
+    <Admin handles={new Map()} secretKey={newSecretKey()}>
+      Feed
+    </Admin>,
+  );
+  fireEvent.click(await screen.findByText("Review reports"));
+  await screen.findByText("Name: Rude Name");
+  fireEvent.click(screen.getByText("Hide"));
+  await waitFor(() => expect(screen.getByText("Unhide")).toBeEnabled());
+  expect(request.mock.calls[2][0]).toBe(
+    window.location.origin + "/api/admin/slots/hide?address=" + encodeURIComponent(address),
+  );
 });

@@ -437,6 +437,14 @@ function PostList({
               {secretKey && (
                 <Report post={event} relay={relay} secretKey={secretKey} label="Report event" />
               )}
+              {secretKey && profileEvents[event.pubkey] && (
+                <Report
+                  post={profileEvents[event.pubkey]}
+                  relay={relay}
+                  secretKey={secretKey}
+                  label="Report profile"
+                />
+              )}
             </EventCard>
           );
         }

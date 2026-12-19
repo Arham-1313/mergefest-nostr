@@ -18,7 +18,8 @@ export function signReport(post: Event, reason: keyof typeof reasons, key: Uint8
   (reason === "impersonation" ? author : target).push(reason);
   const tags = [target, author];
   if (SLOT_KINDS.includes(post.kind)) {
-    const d = post.tags.find((tag) => tag[0] === "d")?.[1] ?? "";
+    // A profile (kind 0) has no d: its slot is always "", whatever tags it carries.
+    const d = post.kind === 0 ? "" : (post.tags.find((tag) => tag[0] === "d")?.[1] ?? "");
     tags.splice(1, 0, ["a", `${post.kind}:${post.pubkey}:${d}`]);
   }
   return finalizeEvent(
@@ -37,6 +38,8 @@ export type Summary = {
   reporter_count: number;
   reasons: string[];
   hidden: boolean;
+  /** For a profile or calendar event: its slot (kind:pubkey:d). Hiding by it survives edits. */
+  address?: string;
 };
 
 export async function adminRequest(key: Uint8Array, path: string, method = "GET") {

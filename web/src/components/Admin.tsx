@@ -54,21 +54,26 @@ export function Admin({ secretKey, handles, children }: Props) {
   async function update(item?: Summary) {
     setBusy(true);
     setError("");
+    let failed = "";
     try {
       if (item) {
         const action = item.hidden ? "unhide" : "hide";
-        const response = await adminRequest(
-          secretKey,
-          "posts/" + item.post.id + "/" + action,
-          "POST",
-        );
-        if (!response.ok) throw new Error("Couldn’t " + action + " this post.");
+        // A profile or calendar event is hidden by its slot, which survives a new version.
+        // A post is hidden by its id. Either can fail if it changed since the list loaded.
+        const path = item.address
+          ? `slots/${action}?address=${encodeURIComponent(item.address)}`
+          : `posts/${item.post.id}/${action}`;
+        const response = await adminRequest(secretKey, path, "POST");
+        if (!response.ok) {
+          failed =
+            "This changed since the list loaded. The list is refreshed, so you can try again.";
+        }
       }
       const response = await adminRequest(secretKey, "reports");
       if (!response.ok) throw new Error("Couldn’t load reports.");
       setReports(await response.json());
+      if (failed) setError(failed);
     } catch (err) {
-      setReports([]);
       setError(err instanceof Error ? err.message : "Check your connection and refresh.");
     } finally {
       setBusy(false);

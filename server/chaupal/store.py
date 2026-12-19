@@ -98,6 +98,32 @@ def check_handle(handle: str) -> None:
         raise ValueError("handle must be 3 to 30 characters: a-z, 0-9, '.', '_' or '-'")
 
 
+_HEX_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def parse_address(address: str) -> tuple[int, str, str] | None:
+    """Split a NIP-01 address "kind:pubkey:d" for a profile or calendar event.
+
+    Returns None for anything else. Profiles (kind 0) have no d, so their d is ignored and
+    always "". Only ASCII digits count as a kind, since int() rejects some characters that
+    isdigit() accepts.
+    """
+    if not isinstance(address, str):
+        return None
+    parts = address.split(":", 2)
+    if len(parts) != 3:
+        return None
+    kind_text, pubkey, d = parts
+    if not (kind_text.isascii() and kind_text.isdigit()):
+        return None
+    kind = int(kind_text)
+    if kind not in SLOT_KINDS or not _HEX_KEY.fullmatch(pubkey):
+        return None
+    if kind == 0:
+        d = ""
+    return kind, pubkey, d
+
+
 def _replacement_key(event: dict) -> str | None:
     kind = event["kind"]
     if kind in (0, 3) or 10000 <= kind < 20000:
@@ -371,6 +397,37 @@ class Store:
             self._add_to_feed(visibility=version)
         return True
 
+    def set_hidden_address(self, address: str, hidden: bool) -> bool:
+        """Hide or restore a profile or calendar slot by its address (kind:pubkey:d).
+
+        Unlike a hide by event id, this still works after the author has published a new
+        version, because the address doesn't change. False if the address isn't a slot kind,
+        or nothing is saved there."""
+        slot = parse_address(address)
+        if slot is None:
+            return False
+        kind, pubkey, d = slot
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.db.execute(
+                "SELECT 1 FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+                (pubkey, kind, d),
+            ).fetchone():
+                return False
+            if hidden:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO hidden_slots VALUES (?, ?, ?)", (pubkey, kind, d)
+                )
+            else:
+                self.db.execute(
+                    "DELETE FROM hidden_slots WHERE pubkey = ? AND kind = ? AND key = ?",
+                    (pubkey, kind, d),
+                )
+            version = secrets.token_hex(16)
+            self.db.execute("UPDATE relay_state SET value = ? WHERE key = 'visibility'", (version,))
+            self._add_to_feed(visibility=version)
+        return True
+
     def reported_posts(self) -> list[dict]:
         """Newest reports first. Count a reporter once even across different reasons.
 
@@ -419,22 +476,28 @@ class Store:
                 "hidden": self.is_event_hidden(targets[key]),
                 "reporter_count": len(keys),
                 "reasons": sorted(reasons[key]),
+                # Profiles and calendar events are hidden by this address, so a hide still
+                # works after the author publishes a new version.
+                **({"address": f"{key[2]}:{key[1]}:{key[3]}"} if key[0] == "slot" else {}),
             }
             for key, keys in reporters.items()
         ]
 
     def _report_target(self, target, address) -> tuple[tuple, dict] | None:
-        """The reported event, as it is now, and a key that's the same for every version."""
-        if address:
-            kind, _, rest = address[1].partition(":")
-            pubkey, _, d = rest.partition(":")
-            if kind.isdigit() and int(kind) in SLOT_KINDS and pubkey:
-                row = self.db.execute(
-                    "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
-                    (pubkey, int(kind), d),
-                ).fetchone()
-                if row:
-                    return ("slot", pubkey, int(kind), d), json.loads(row["raw"])
+        """The reported event, as it is now, and a key that's the same for every version.
+
+        A report names its slot with an "a" tag. A bad address is ignored, so it can't stop the
+        rest of the queue from loading, and the report falls back to its "e" tag if it has one.
+        """
+        slot = parse_address(address[1]) if address else None
+        if slot:
+            kind, pubkey, d = slot
+            row = self.db.execute(
+                "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ?",
+                (pubkey, kind, d),
+            ).fetchone()
+            if row:
+                return ("slot", pubkey, kind, d), json.loads(row["raw"])
         if target:
             kinds = (1, *SLOT_KINDS)
             placeholders = ", ".join("?" for _ in kinds)
