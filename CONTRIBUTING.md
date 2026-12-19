@@ -86,6 +86,8 @@ uvicorn chaupal.app:create_app --factory --reload
 
 The fake provider is for trying things out only. Don't run it where other people can reach it.
 
+If someone loses their key (a cleared browser, a new phone), their institute account is still linked to the old one, so joining again says "this institute account already has a key". After checking who's asking, an admin can free the account with `python -m chaupal.members unlink <handle>` (or their npub, if they're no longer a member). Then they can sign in and join with a new key. A banned key can't be unlinked: unban it first if that person should be able to join again.
+
 ### Web app
 
 In another terminal:

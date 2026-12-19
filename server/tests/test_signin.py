@@ -2,7 +2,10 @@
 
 import base64
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -367,3 +370,75 @@ def test_a_banned_member_cannot_come_back_with_a_new_key_through_the_same_login(
     response = join(client, new_key(), "meera2")
     assert response.status_code == 409
     assert response.json() == {"error": "this institute account already has a key"}
+
+
+def test_unlink_lets_someone_who_lost_their_key_join_again(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider)
+    assert join(client, new_key(), "meera").status_code == 201
+
+    # Browser data cleared: a new key, and the account is still tied to the old one.
+    new = new_key()
+    sign_in(client, provider)
+    assert join(client, new, "meera2").status_code == 409
+
+    app.state.store.unlink_handle("meera")
+    sign_in(client, provider)
+    assert join(client, new, "meera2").status_code == 201
+
+
+def test_unlink_is_refused_for_a_banned_key(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider)
+    assert join(client, new_key(), "meera").status_code == 201
+    app.state.store.ban_member("meera")
+
+    with pytest.raises(ValueError, match="banned"):
+        app.state.store.unlink_handle("meera")
+    # Still linked, so the banned person can't come back with a new key either.
+    sign_in(client, provider)
+    response = join(client, new_key(), "meera2")
+    assert response.status_code == 409
+    assert response.json() == {"error": "this institute account already has a key"}
+
+
+def test_after_an_unban_the_old_key_can_be_unlinked_by_its_public_key(world, new_key):
+    client, provider, app = world
+    old = new_key()
+    sign_in(client, provider)
+    assert join(client, old, "meera").status_code == 201
+    app.state.store.ban_member("meera")
+    app.state.store.unban_handle("meera")  # the member row is gone, so use the key
+
+    app.state.store.unlink_key(public_key(old))
+    sign_in(client, provider)
+    assert join(client, new_key(), "meera").status_code == 201
+
+
+def test_unlink_needs_a_member_with_a_linked_account(world, new_key):
+    _, _, app = world
+    with pytest.raises(ValueError, match="no member"):
+        app.state.store.unlink_handle("nobody")
+    app.state.store.add_member(public_key(new_key()), "notlinked")
+    with pytest.raises(ValueError, match="no institute account"):
+        app.state.store.unlink_handle("notlinked")
+
+
+def test_members_unlink_command(world, new_key):
+    client, provider, app = world
+    sign_in(client, provider)
+    assert join(client, new_key(), "meera").status_code == 201
+
+    env = {**os.environ, "CHAUPAL_DB": app.state.settings.db_path}
+    run = lambda *args: subprocess.run(  # noqa: E731
+        [sys.executable, "-m", "chaupal.members", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    result = run("unlink", "meera")
+    assert result.returncode == 0, result.stderr
+    assert "join again with a new key" in result.stdout
+    # A second unlink has nothing to free.
+    assert run("unlink", "meera").returncode == 1

@@ -705,6 +705,39 @@ class Store:
             self.db.execute("DELETE FROM banned_keys WHERE pubkey = ?", (pubkey,))
             return row["role"]
 
+    # ------------------------------------------------------------ unlinking
+
+    def unlink_handle(self, handle: str) -> None:
+        """Free the institute account linked to a member's key, by the member's handle."""
+        check_handle(handle)
+        banned = self.db.execute(
+            "SELECT pubkey FROM banned_keys WHERE handle = ?", (handle,)
+        ).fetchone()
+        if banned is not None:
+            self.unlink_key(banned["pubkey"])  # raises: a banned key stays linked
+        member = self.member_by_handle(handle)
+        if member is None:
+            raise ValueError("no member has that handle")
+        self.unlink_key(member["pubkey"])
+
+    def unlink_key(self, pubkey: str) -> None:
+        """Free the institute account linked to this key, so its owner can join with a new one.
+
+        For someone who lost their key: an admin checks who's asking, then runs this. The old
+        member and handle stay as they are. A banned key stays linked: unlinking it would let
+        the banned person join again with a new key through the same institute account.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.is_banned(pubkey):
+                raise ValueError(
+                    "that key is banned, so its institute account stays linked. "
+                    "Unban it first if this person should be able to join again."
+                )
+            cursor = self.db.execute("DELETE FROM linked_accounts WHERE pubkey = ?", (pubkey,))
+            if cursor.rowcount == 0:
+                raise ValueError("no institute account is linked to that key")
+
     def remove_member(self, handle: str) -> None:
         check_handle(handle)
         with self.db:
