@@ -69,6 +69,10 @@ describe("Join with sign-in", () => {
         return Response.json({ sign_in_required: true, signed_in: true });
       if (url === "/.well-known/nostr.json")
         return Response.json({ names: { meera: publicKeyOf(key) } });
+      if (url === "/api/members")
+        return Response.json({
+          members: [{ pubkey: publicKeyOf(key), handle: "meera", role: "student" }],
+        });
       joins.push(JSON.parse(init?.body ?? "{}").handle);
       return Response.json({ handle: "meera" }, { status: 201 });
     });
@@ -108,7 +112,70 @@ describe("Join with sign-in", () => {
     expect(screen.getByRole("button", { name: "Use this key" })).toBeDisabled();
   });
 
-  it("shows why the server refused a club's key", async () => {
+  it("uses a club's key on this browser without linking it or using up the sign-in", async () => {
+    const key = newSecretKey();
+    const requests: { url: string; method?: string }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { method?: string }) => {
+      requests.push({ url, method: init?.method });
+      if (url === "/api/auth/status")
+        return Response.json({ sign_in_required: true, signed_in: true });
+      if (url === "/.well-known/nostr.json")
+        return Response.json({ names: { quizclub: publicKeyOf(key) } });
+      if (url === "/api/members")
+        return Response.json({
+          members: [{ pubkey: publicKeyOf(key), handle: "quizclub", role: "club" }],
+        });
+      return Response.json(
+        { error: "sign in from your own account, not the club's" },
+        { status: 409 },
+      );
+    });
+    const onReady = vi.fn();
+    render(<Join relay={null} onReady={onReady} />);
+    await screen.findByText(/You're signed in with your institute account/);
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    fireEvent.change(screen.getByLabelText("Secret key"), {
+      target: { value: nip19.nsecEncode(key) },
+    });
+
+    expect(await screen.findByText(/This is the key of a club \(quizclub\)/)).toBeInTheDocument();
+    expect(screen.getByText(/your institute account won't be linked to it/)).toBeInTheDocument();
+    expect(screen.queryByText(/already joined as/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Handle")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use this key" }));
+    await waitFor(() => expect(onReady).toHaveBeenCalled());
+    expect(onReady.mock.calls[0][0]).toEqual(key);
+    // Nothing was sent to the server, so the sign-in is still there for their own key.
+    expect(requests.filter((r) => r.method === "POST")).toEqual([]);
+    expect(screen.queryByText(/not the club's/)).not.toBeInTheDocument();
+  });
+
+  it.each(["bhawan", "department"])("doesn't link the key of a %s either", async (role) => {
+    const key = newSecretKey();
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { method?: string }) => {
+      if (init?.method === "POST") posts.push(url);
+      if (url === "/api/auth/status")
+        return Response.json({ sign_in_required: true, signed_in: true });
+      if (url === "/api/members")
+        return Response.json({ members: [{ pubkey: publicKeyOf(key), handle: "office", role }] });
+      return Response.json({ names: { office: publicKeyOf(key) } });
+    });
+    const onReady = vi.fn();
+    render(<Join relay={null} onReady={onReady} />);
+    await screen.findByText(/You're signed in with your institute account/);
+    fireEvent.click(screen.getByRole("button", { name: "I have a key" }));
+    fireEvent.change(screen.getByLabelText("Secret key"), {
+      target: { value: nip19.nsecEncode(key) },
+    });
+    await screen.findByText(new RegExp(`This is the key of a ${role}`));
+    fireEvent.click(screen.getByRole("button", { name: "Use this key" }));
+    await waitFor(() => expect(onReady).toHaveBeenCalled());
+    expect(posts).toEqual([]);
+  });
+
+  it("shows why the server refused a club's key when the roles couldn't be fetched", async () => {
     const key = newSecretKey();
     vi.stubGlobal("fetch", async (url: string) => {
       if (url === "/api/auth/status")

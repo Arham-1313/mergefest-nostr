@@ -42,9 +42,15 @@ class Settings:
     max_future_seconds: int = 15 * 60
     # A client with more new events than this waiting to be sent is disconnected.
     max_queue: int = 256
+    # Events one key can post in a minute. One connection gets the same, whatever keys it uses.
+    max_events_per_minute: int = 30
+    # Subscriptions one connection can have open, and filters one REQ can have.
+    max_subscriptions: int = 20
+    max_filters: int = 10
 
     # Comma-separated hex public keys. No admins unless explicitly configured.
     admins: frozenset[str] = frozenset()
+    sync_pubkey: str = ""
 
     # Sign-in with the institute's account (OAuth2 with PKCE). Used only when open_join is off.
     # All of these must be set for it to work; see CONTRIBUTING.md.
@@ -77,6 +83,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            sync_pubkey=os.getenv("CHAUPAL_SYNC_PUBKEY", "").strip().lower(),
             admins=frozenset(
                 key.strip().lower()
                 for key in os.getenv("CHAUPAL_ADMINS", "").split(",")
@@ -98,6 +105,11 @@ class Settings:
             oauth_redirect_uri=os.environ.get("CHAUPAL_OAUTH_REDIRECT_URI", ""),
             web_url=os.environ.get("CHAUPAL_WEB_URL", cls.web_url),
             secret=os.environ.get("CHAUPAL_SECRET", ""),
+            max_events_per_minute=_positive_int(
+                "CHAUPAL_MAX_EVENTS_PER_MINUTE", cls.max_events_per_minute
+            ),
+            max_subscriptions=_positive_int("CHAUPAL_MAX_SUBSCRIPTIONS", cls.max_subscriptions),
+            max_filters=_positive_int("CHAUPAL_MAX_FILTERS", cls.max_filters),
         )
 
     def check(self) -> None:
